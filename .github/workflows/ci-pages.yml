@@ -70,13 +70,13 @@ jobs:
           path: public
       - name: Publish to gh-pages
         run: |
+          node scripts/publish-site.mjs public site-bundle
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout --orphan gh-pages-deploy
           git rm -rf . > /dev/null
-          cp -r public/. .
-          rm -rf public
-          touch .nojekyll
+          cp -r site-bundle/. .
+          rm -rf site-bundle public
           git add -A
           git commit -m "chore: publish site [skip ci]"
           git push --force origin HEAD:refs/heads/gh-pages
