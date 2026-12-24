@@ -62,6 +62,7 @@ export async function proxyStream(rawUrl, {
   inboundCookie = '',
   allowPrivate = false,
   timeoutMs = STREAM_TIMEOUT_MS,
+  ua = '',
 } = {}) {
   let target;
   try {
@@ -86,6 +87,7 @@ export async function proxyStream(rawUrl, {
     timeoutMs,
     retries: 1,
     allowPrivate,
+    ua,
   });
 
   // One hotlink retry with the target's own origin as Referer/Origin and any
@@ -99,6 +101,7 @@ export async function proxyStream(rawUrl, {
       timeoutMs,
       retries: 0,
       allowPrivate,
+      ua,
     });
     if (!retry.blocked && retry.ok) res = retry;
   }
@@ -154,6 +157,7 @@ export async function probeMediaUrl(rawUrl, {
   cookie = '',
   timeoutMs = 6000,
   allowPrivate = false,
+  ua = '',
 } = {}) {
   let target;
   try {
@@ -172,6 +176,7 @@ export async function probeMediaUrl(rawUrl, {
     timeoutMs,
     retries: 0,
     allowPrivate,
+    ua,
   });
 
   let res = await attempt(referer || `${target.origin}/`, cookie);

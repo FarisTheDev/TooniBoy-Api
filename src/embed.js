@@ -209,7 +209,9 @@ export function playerUrlCandidates(url) {
 }
 
 /** Walk a single candidate URL through nested wrappers until direct media. */
-async function walkCandidate(startUrl, { referer, cookieJar, timeoutMs, fetchTimeoutMs, allowPrivate }) {
+async function walkCandidate(startUrl, {
+  referer, cookieJar, cookie = '', ua = '', timeoutMs, fetchTimeoutMs, allowPrivate,
+}) {
   const startedAt = Date.now();
   const visited = new Set();
   const collected = [];
@@ -230,6 +232,8 @@ async function walkCandidate(startUrl, { referer, cookieJar, timeoutMs, fetchTim
     const hopReferer = hop === 0 ? referer : previousUrl;
     const res = await fetchWithWalls(current, {
       referer: hopReferer,
+      cookie,
+      ua,
       cookieJar,
       timeoutMs: Math.min(fetchTimeoutMs, Math.max(1500, timeoutMs - (Date.now() - startedAt))),
       retries: 0,
@@ -294,6 +298,7 @@ async function walkCandidate(startUrl, { referer, cookieJar, timeoutMs, fetchTim
 export async function resolveEmbed(pageUrl, {
   referer = null,
   cookie = '',
+  ua = '',
   timeoutMs = EMBED_TIMEOUT_MS,
   fetchTimeoutMs = Math.min(8000, TIMEOUT_MS),
   allowPrivate = false,
@@ -312,7 +317,7 @@ export async function resolveEmbed(pageUrl, {
     if (Date.now() - startedAt > timeoutMs) break;
     const remaining = Math.max(1500, timeoutMs - (Date.now() - startedAt));
     const walk = await walkCandidate(candidate, {
-      referer, cookieJar, timeoutMs: remaining,
+      referer, cookieJar, cookie, ua, timeoutMs: remaining,
       fetchTimeoutMs: Math.min(fetchTimeoutMs, remaining), allowPrivate,
     });
     tried.push({ url: candidate, status: walk.collected.length ? 'resolved' : walk.blockedBy ? 'blocked' : walk.ok ? 'no-media' : 'unreachable', httpStatus: walk.httpStatus });
@@ -320,15 +325,40 @@ export async function resolveEmbed(pageUrl, {
     if (walk.collected.length) break;
   }
 
-  const mediaUrls = best?.collected ?? [];
+  let mediaUrls = best?.collected ?? [];
   if (!mediaUrls.length && browser && Date.now() - startedAt < timeoutMs) {
     browserInfo = await solveWithBrowser(pageUrl, {
       referer: referer || pageUrl,
       timeoutMs: Math.max(2000, timeoutMs - (Date.now() - startedAt)),
     });
     browserMedia = browserInfo?.media || null;
-    if (browserInfo?.cookies) cookieJar.absorb(browserInfo.cookies.split(/;\s*/), pageUrl);
-    if (browserMedia) mediaUrls.push(browserMedia);
+    const browserHtmlMedia = browserInfo?.html
+      ? extractMediaUrls(browserInfo.html, pageUrl).filter(looksLikeMedia)
+      : [];
+    if (browserInfo?.cookies) {
+      cookieJar.absorb(browserInfo.cookies.split(/;\s*/), pageUrl);
+      // A Cloudflare Managed Challenge issues cf_clearance to the browser.
+      // Re-run the static walk with that clearance AND the exact browser UA
+      // (Cloudflare binds clearance to IP + UA + TLS fingerprint).
+      const retryCookie = browserInfo.cookies;
+      const retryUa = browserInfo.userAgent || ua;
+      for (const candidate of candidates) {
+        if (Date.now() - startedAt > timeoutMs) break;
+        const remaining = Math.max(1500, timeoutMs - (Date.now() - startedAt));
+        const walk = await walkCandidate(candidate, {
+          referer, cookieJar, cookie: retryCookie, ua: retryUa,
+          timeoutMs: remaining,
+          fetchTimeoutMs: Math.min(fetchTimeoutMs, remaining), allowPrivate,
+        });
+        if (walk.collected.length) { best = walk; break; }
+        if (!best?.blockedBy && walk.blockedBy) best = walk;
+      }
+    }
+    mediaUrls = best?.collected ?? [];
+    if (!mediaUrls.length && browserMedia) mediaUrls.push(browserMedia);
+    for (const url of browserHtmlMedia) {
+      if (!mediaUrls.includes(url)) mediaUrls.push(url);
+    }
   }
 
   const status = mediaUrls.length ? 'resolved'
@@ -349,10 +379,11 @@ export async function resolveEmbed(pageUrl, {
     cookie: cookieJar.header(mediaUrls[0] || pageUrl) || '',
     iframeSrc: best?.firstIframe ?? null,
     redirectTarget: mediaUrls[0] ?? best?.firstIframe ?? pageUrl,
-    via: browserMedia && !best?.collected.length
-      ? `browser:${browserInfo?.engine || 'unknown'}`
+    via: browserInfo && mediaUrls.length
+      ? `browser:${browserInfo.engine}`
       : (candidates.length > 1 && mediaUrls.length ? 'rule' : 'static'),
     browser: browserInfo ? { engine: browserInfo.engine, userAgent: browserInfo.userAgent } : null,
+    userAgent: browserInfo?.userAgent || '',
     candidatesTried: tried,
     hops: best?.hops ?? 0,
     httpStatus: best?.httpStatus ?? 0,

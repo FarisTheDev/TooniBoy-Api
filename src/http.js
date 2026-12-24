@@ -235,6 +235,7 @@ export async function fetchWithWalls(url, {
   allowPrivate = false,
   flaresolverr = Boolean(FLARESOLVERR_URL),
   uaSeed = 0,
+  ua = '',
 } = {}) {
   let current = url;
   let activeHeaders = headers;
@@ -261,7 +262,7 @@ export async function fetchWithWalls(url, {
         origin: activeOrigin,
         cookie: combinedCookie,
         dest,
-        ua: pickUserAgent(uaSeed + attempt),
+        ua: ua || pickUserAgent(uaSeed + attempt),
         extra: activeHeaders,
       });
 
