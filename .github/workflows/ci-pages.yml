@@ -34,6 +34,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
+      live_ok: ${{ steps.snapshot.outputs.live_ok }}
+      home_ok: ${{ steps.snapshot.outputs.home_ok }}
+      episode_ok: ${{ steps.snapshot.outputs.episode_ok }}
+      resolved: ${{ steps.snapshot.outputs.resolved }}
+      stream_ok: ${{ steps.snapshot.outputs.stream_ok }}
+      player_ok: ${{ steps.snapshot.outputs.player_ok }}
+      live_error: ${{ steps.snapshot.outputs.live_error }}
       live_status: ${{ steps.snapshot.outputs.live_status }}
     steps:
       - uses: actions/checkout@v4

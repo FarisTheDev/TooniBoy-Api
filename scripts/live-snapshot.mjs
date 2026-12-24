@@ -183,8 +183,17 @@ async function main() {
     await appendFile(process.env.GITHUB_STEP_SUMMARY, summary);
   }
   if (process.env.GITHUB_OUTPUT) {
-    const compact = JSON.stringify({ ok: status.ok, checks: status.checks, errors: status.errors });
-    await appendFile(process.env.GITHUB_OUTPUT, `live_status=${compact}\n`);
+    const c = status.checks;
+    await appendFile(process.env.GITHUB_OUTPUT, [
+      `live_ok=${Boolean(status.ok)}`,
+      `home_ok=${Boolean(c.home?.ok)}`,
+      `episode_ok=${Boolean(c.episode?.ok)}`,
+      `resolved=${c.episode?.resolved ?? 0}`,
+      `stream_ok=${Boolean(c.stream?.ok)}`,
+      `player_ok=${Boolean(c.player?.ok)}`,
+      `live_error=${(status.errors[0] || c.home?.error || c.episode?.error || '').replace(/[\r\n]/g, ' ').slice(0, 160)}`,
+      `live_status=${JSON.stringify({ ok: status.ok, checks: status.checks, errors: status.errors })}`,
+    ].join('\n') + '\n');
   }
 }
 
