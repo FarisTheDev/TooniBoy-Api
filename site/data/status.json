@@ -1,8 +1,59 @@
 {
-  "generatedAt": null,
+  "generatedAt": "2026-12-24T08:22:04.553Z",
   "upstream": "https://tooniboy.xyz",
-  "node": "22",
-  "checks": {},
+  "node": "v22.24.0",
+  "checks": {
+    "health": {
+      "ok": true,
+      "status": 200
+    },
+    "home": {
+      "ok": true,
+      "status": 200,
+      "error": null,
+      "latestEpisodes": 0,
+      "latestSeries": 0,
+      "schedule": false
+    },
+    "episode": {
+      "ok": true,
+      "slug": "black-torch-1x12",
+      "status": 200,
+      "error": null,
+      "servers": 17,
+      "resolved": 5,
+      "stats": {
+        "totalServers": 17,
+        "resolved": 5,
+        "playable": 6,
+        "blocked": 2,
+        "dead": 0
+      }
+    },
+    "embed": {
+      "ok": true,
+      "status": 200,
+      "videoUrl": "https://prx-1350-ant-d.vmpx.online/hls2/04/03067/zvewl7njnpvg_n/master.m3u8?t=vEXFQzRhvYBT_xCk4f7tT-q099C6-PYtbbhH_Npoyk8=&s=1798100530&e=43200&v=&srv=box-1392-h10&i=0.4&sp=0&asn=8075"
+    },
+    "stream": {
+      "ok": true,
+      "status": 200,
+      "contentType": "application/vnd.apple.mpegurl, application/vnd.apple.mpegurl; charset=utf-8",
+      "cors": "*"
+    },
+    "player": {
+      "ok": true,
+      "status": 200,
+      "framable": true
+    },
+    "search": {
+      "ok": true,
+      "status": 200,
+      "error": null,
+      "results": 9
+    }
+  },
   "errors": [],
-  "ok": null
+  "apiSelfTest": true,
+  "ok": true
 }
