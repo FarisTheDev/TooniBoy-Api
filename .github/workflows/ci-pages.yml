@@ -33,12 +33,15 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      live_status: ${{ steps.snapshot.outputs.live_status }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - name: Start API on runner and scrape live upstream
+        id: snapshot
         run: node scripts/live-snapshot.mjs site/data
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
