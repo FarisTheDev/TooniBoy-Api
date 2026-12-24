@@ -76,7 +76,7 @@ npm run verify:players -- --backend puppeteer --write-dead
 
 ## Deploy to Vercel
 
-`vercel.json` + `api/index.js` expose the exact same Node handler as a Vercel Function, with all routes rewritten to it and `maxDuration: 60` for player resolution. Import the repo in Vercel (or run `npx vercel --prod`) and the deployment works at your `*.vercel.app` URL:
+`vercel.json` + `api/index.js` expose the exact same Node handler as a Vercel Function. `api/index.js` is a self-contained CommonJS bundle (`npm run build:vercel`) scoped by `api/package.json`, so it has zero relative imports or ESM launcher pitfalls; `vercel.json` rewrites all routes to it with `maxDuration: 60` for player resolution. Import the repo in Vercel (or run `npx vercel --prod`) and the deployment works at your `*.vercel.app` URL:
 
 ```bash
 curl https://tooniboy-api.vercel.app/health

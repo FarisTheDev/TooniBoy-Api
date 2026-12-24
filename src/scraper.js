@@ -18,7 +18,10 @@ import {
   parseEpisode, parseEpisodes, parseHome, parseListing, parseSearch, parseSeries,
 } from './parsers.js';
 
-const here = dirname(fileURLToPath(import.meta.url));
+const here = (() => {
+  try { return dirname(fileURLToPath(import.meta.url)); }
+  catch { return process.cwd(); }
+})();
 const DEAD_HOSTS_FILE = join(here, '..', 'data', 'dead-hosts.json');
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -51,11 +54,14 @@ export class TooniboyScraper {
   async loadDeadHosts() {
     if (this.loadedDeadHosts) return;
     this.loadedDeadHosts = true;
-    try {
-      const raw = await readFile(DEAD_HOSTS_FILE, 'utf8');
-      const parsed = JSON.parse(raw);
-      for (const host of Object.keys(parsed?.hosts || {})) this.deadHosts.add(host.toLowerCase());
-    } catch { /* optional file */ }
+    for (const file of [DEAD_HOSTS_FILE, join(process.cwd(), 'data', 'dead-hosts.json')]) {
+      try {
+        const raw = await readFile(file, 'utf8');
+        const parsed = JSON.parse(raw);
+        for (const host of Object.keys(parsed?.hosts || {})) this.deadHosts.add(host.toLowerCase());
+        break;
+      } catch { /* optional file */ }
+    }
   }
 
   hostScore(url = '') {

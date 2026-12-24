@@ -4,6 +4,8 @@
  */
 
 import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { HOST, PORT, PUBLIC_URL } from './config.js';
 import { TooniboyScraper } from './scraper.js';
@@ -58,9 +60,32 @@ function param(url, name, fallback = '') {
   return url.searchParams.get(name) ?? fallback;
 }
 
+/** Normalize the URL shapes Vercel can hand to a Node function. */
+function normalizedUrl(req) {
+  const headers = req.headers || {};
+  const base = `http://${headers['x-forwarded-host'] || headers.host || 'localhost'}`;
+  let url;
+  try { url = new URL(req.url || '/', base); }
+  catch { url = new URL('/', base); }
+
+  const matched = url.searchParams.get('__path') || headers['x-matched-path'];
+  if (typeof matched === 'string' && matched.startsWith('/')
+      && !/^\/api\//.test(matched) && !/\.(?:js|cjs|mjs)$/.test(matched)) {
+    try { url.pathname = new URL(matched, base).pathname; } catch { /* keep */ }
+  }
+  // Direct /api/<route> invocation (without or with a rewrite) must still work.
+  if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
+    url.pathname = url.pathname.slice(4) || '/';
+  }
+  // A function entry path (e.g. /api/index.cjs) is the root/health request.
+  if (/^\/index\.(?:js|mjs|cjs)$/.test(url.pathname)) url.pathname = '/';
+  return url;
+}
+
 /** Request handler usable both by the standalone HTTP server and Vercel Functions. */
 export async function handleRequest(req, res) {
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  req.headers ||= {};
+  const url = normalizedUrl(req);
   const path = decodeURIComponent(url.pathname).replace(/\/+$/, '') || '/';
   const apiBase = requestBase(req);
   const method = req.method || 'GET';
@@ -78,6 +103,16 @@ export async function handleRequest(req, res) {
   if (method !== 'GET' && method !== 'HEAD') {
     fail(res, 405, 'Method not allowed. Use GET.');
     return;
+  }
+
+  if (path === '/' && !PUBLIC_URL) {
+    // On deployments that bundle the static console (e.g. Vercel / gh-pages),
+    // serve it at /; /health always returns JSON.
+    try {
+      const consoleHtml = await readFile(join(process.cwd(), 'index.html'), 'utf8');
+      html(res, consoleHtml);
+      return;
+    } catch { /* no console file: fall through to health JSON */ }
   }
 
   if (path === '/' || path === '/health') {
@@ -258,6 +293,6 @@ export function startServer({ host = HOST, port = PORT } = {}) {
   });
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url && import.meta.url === pathToFileURL(process.argv[1]).href) {
   startServer();
 }
