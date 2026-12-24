@@ -182,6 +182,10 @@ async function main() {
     ].join('\n');
     await appendFile(process.env.GITHUB_STEP_SUMMARY, summary);
   }
+  if (process.env.GITHUB_OUTPUT) {
+    const compact = JSON.stringify({ ok: status.ok, checks: status.checks, errors: status.errors });
+    await appendFile(process.env.GITHUB_OUTPUT, `live_status=${compact}\n`);
+  }
 }
 
 main().catch(err => {
