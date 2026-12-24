@@ -35,10 +35,14 @@ const vercelHeaders = {
   'x-forwarded-proto': 'https',
 };
 
-test('vercel.json routes every path to the Node serverless function with enough timeout', () => {
-  assert.ok(vercel.rewrites.some(r => r.source === '/(.*)' && r.destination === '/api/index.js'));
+test('vercel.json routes every path to the Node serverless function without a static build', () => {
+  assert.ok(vercel.rewrites.some(r => r.source === '/(.*)' && r.destination === '/api/index'));
   assert.ok(Number(vercel.functions?.['api/index.js']?.maxDuration) >= 60);
-  assert.equal(vercel.framework, null);
+  // No framework / buildCommand / outputDirectory: Vercel must not run a static
+  // build that looks for a missing `public` directory.
+  assert.equal(vercel.framework, undefined);
+  assert.equal(vercel.buildCommand, undefined);
+  assert.equal(vercel.outputDirectory, undefined);
 });
 
 test('Vercel handler serves /health without starting an HTTP listener', async () => {
