@@ -9,9 +9,10 @@
  */
 
 import {
-  BROWSER_FALLBACK, BROWSER_PATH, EMBED_TIMEOUT_MS, IFRAME_DENY_RE,
+  BROWSER_FALLBACK, EMBED_TIMEOUT_MS, IFRAME_DENY_RE,
   MAX_EMBED_HOPS, PLAYER_RULES, TIMEOUT_MS,
 } from './config.js';
+import { solveWithBrowser } from './browser.js';
 import { absolutizeUrl, cleanText } from './html.js';
 import { buildRequestHeaders, fetchWithWalls, CookieJar } from './http.js';
 
@@ -207,48 +208,6 @@ export function playerUrlCandidates(url) {
   return candidates;
 }
 
-/** Optional headless Chromium fallback for JS-only players. */
-async function browserResolve(targetUrl, referer, timeoutMs = EMBED_TIMEOUT_MS) {
-  if (!BROWSER_FALLBACK) return null;
-  let chromium;
-  try {
-    ({ chromium } = await import('playwright'));
-  } catch {
-    return null;
-  }
-  const launchOptions = { headless: true, args: ['--no-sandbox', '--disable-blink-features=AutomationControlled'] };
-  if (BROWSER_PATH) launchOptions.executablePath = BROWSER_PATH;
-  let browser;
-  try {
-    browser = await chromium.launch(launchOptions);
-    const context = await browser.newContext({
-      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-      extraHTTPHeaders: referer ? { Referer: referer } : {},
-    });
-    const page = await context.newPage();
-    const media = [];
-    page.on('request', req => {
-      const u = req.url();
-      if (looksLikeMedia(u) && !media.includes(u)) media.push(u);
-    });
-    try {
-      await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-      for (const selector of ['.play-btn', '[class*=play]', 'button', 'video']) {
-        try {
-          const el = page.locator(selector).first();
-          if (await el.count()) await el.click({ timeout: 1500, force: true });
-        } catch { /* continue */ }
-      }
-      await page.waitForTimeout(Math.min(4000, timeoutMs / 2));
-    } catch { /* page may have redirected to media directly */ }
-    return media.find(u => /\.m3u8|\.mp4/i.test(u)) || null;
-  } catch {
-    return null;
-  } finally {
-    await browser?.close().catch(() => {});
-  }
-}
-
 /** Walk a single candidate URL through nested wrappers until direct media. */
 async function walkCandidate(startUrl, { referer, cookieJar, timeoutMs, fetchTimeoutMs, allowPrivate }) {
   const startedAt = Date.now();
@@ -334,6 +293,7 @@ async function walkCandidate(startUrl, { referer, cookieJar, timeoutMs, fetchTim
  */
 export async function resolveEmbed(pageUrl, {
   referer = null,
+  cookie = '',
   timeoutMs = EMBED_TIMEOUT_MS,
   fetchTimeoutMs = Math.min(8000, TIMEOUT_MS),
   allowPrivate = false,
@@ -341,6 +301,8 @@ export async function resolveEmbed(pageUrl, {
 } = {}) {
   const startedAt = Date.now();
   const cookieJar = new CookieJar();
+  if (cookie) cookieJar.absorb(String(cookie).split(/;\s*/), pageUrl);
+  let browserInfo = null;
   const candidates = playerUrlCandidates(pageUrl);
   const tried = [];
   let best = null;
@@ -360,7 +322,12 @@ export async function resolveEmbed(pageUrl, {
 
   const mediaUrls = best?.collected ?? [];
   if (!mediaUrls.length && browser && Date.now() - startedAt < timeoutMs) {
-    browserMedia = await browserResolve(pageUrl, referer, Math.max(2000, timeoutMs - (Date.now() - startedAt)));
+    browserInfo = await solveWithBrowser(pageUrl, {
+      referer: referer || pageUrl,
+      timeoutMs: Math.max(2000, timeoutMs - (Date.now() - startedAt)),
+    });
+    browserMedia = browserInfo?.media || null;
+    if (browserInfo?.cookies) cookieJar.absorb(browserInfo.cookies.split(/;\s*/), pageUrl);
     if (browserMedia) mediaUrls.push(browserMedia);
   }
 
@@ -382,7 +349,10 @@ export async function resolveEmbed(pageUrl, {
     cookie: cookieJar.header(mediaUrls[0] || pageUrl) || '',
     iframeSrc: best?.firstIframe ?? null,
     redirectTarget: mediaUrls[0] ?? best?.firstIframe ?? pageUrl,
-    via: browserMedia && !best?.collected.length ? 'browser' : (candidates.length > 1 && mediaUrls.length ? 'rule' : 'static'),
+    via: browserMedia && !best?.collected.length
+      ? `browser:${browserInfo?.engine || 'unknown'}`
+      : (candidates.length > 1 && mediaUrls.length ? 'rule' : 'static'),
+    browser: browserInfo ? { engine: browserInfo.engine, userAgent: browserInfo.userAgent } : null,
     candidatesTried: tried,
     hops: best?.hops ?? 0,
     httpStatus: best?.httpStatus ?? 0,

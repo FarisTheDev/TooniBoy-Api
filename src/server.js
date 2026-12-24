@@ -157,7 +157,9 @@ export async function handleRequest(req, res) {
     m = path.match(/^\/episode\/([^/]+)$/);
     if (m) {
       const resolve = param(url, 'resolve', '1') !== '0';
-      const data = await scraper.getEpisode(m[1], { resolve, apiBase });
+      const data = await scraper.getEpisode(m[1], {
+        resolve, apiBase, cookie: param(url, 'cookie') || undefined,
+      });
       ok(res, data, data.stats, { 'Cache-Control': 'no-store' });
       return;
     }
@@ -185,12 +187,16 @@ export async function handleRequest(req, res) {
       if (!target) { fail(res, 400, 'Parameter "url" is required.'); return; }
       const result = await scraper.resolveLink(target, {
         referer: param(url, 'referer') || undefined,
+        cookie: param(url, 'cookie') || undefined,
       });
       if (param(url, 'json') === '1') {
+        const streamReferer = result.referer || result.iframeSrc || target;
         ok(res, {
           ...result,
           streamUrl: result.videoUrl
-            ? `${apiBase}/stream?url=${encodeURIComponent(result.videoUrl)}&referer=${encodeURIComponent(result.iframeSrc || target)}`
+            ? `${apiBase}/stream?url=${encodeURIComponent(result.videoUrl)}`
+              + `&referer=${encodeURIComponent(streamReferer)}`
+              + (result.cookie ? `&cookie=${encodeURIComponent(result.cookie)}` : '')
             : null,
           playUrl: `${apiBase}/player?url=${encodeURIComponent(target)}`,
           embedUrl: `${apiBase}/player/embed?url=${encodeURIComponent(target)}`,
@@ -247,7 +253,9 @@ export async function handleRequest(req, res) {
       let title = param(url, 'title') || 'Tooniboy Player';
       let poster = param(url, 'poster');
       if (slug) {
-        const episode = await scraper.getEpisode(slug, { resolve: true, apiBase });
+        const episode = await scraper.getEpisode(slug, {
+          resolve: true, apiBase, cookie: param(url, 'cookie') || undefined,
+        });
         servers = episode.servers || [];
         title = param(url, 'title') || episode.title || title;
         poster = poster || episode.image || '';
