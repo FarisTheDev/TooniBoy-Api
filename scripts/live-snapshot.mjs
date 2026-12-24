@@ -12,7 +12,7 @@
  *   node scripts/live-snapshot.mjs [outputDir]
  */
 
-import { mkdir, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { startServer } from '../src/server.js';
 import { BASE_URL } from '../src/config.js';
@@ -157,6 +157,31 @@ async function main() {
 
   await writeJson('status.json', status);
   console.log(JSON.stringify({ ok: status.ok, checks: status.checks, errors: status.errors }, null, 2));
+
+  // Surface results on the Actions run page (visible even without downloading artifacts).
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    const rows = Object.entries(status.checks).map(([name, check]) => {
+      const details = Object.entries(check)
+        .filter(([k, v]) => !['ok', 'status'].includes(k) && v !== null && v !== undefined && v !== false)
+        .slice(0, 4)
+        .map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : v}`)
+        .join(' · ');
+      return `| ${name} | ${check.ok ? '✅' : '❌'} | ${check.status ?? 'n/a'} | ${details} |`;
+    });
+    const summary = [
+      '## TooniBoy-Api live self-test',
+      '',
+      `Upstream: ${status.upstream} · Generated: ${status.generatedAt}`,
+      '',
+      '| Check | Result | HTTP | Details |',
+      '|---|---|---|---|',
+      ...rows,
+      '',
+      status.errors?.length ? `Errors: ${status.errors.join(' | ')}` : '',
+      '',
+    ].join('\n');
+    await appendFile(process.env.GITHUB_STEP_SUMMARY, summary);
+  }
 }
 
 main().catch(err => {
