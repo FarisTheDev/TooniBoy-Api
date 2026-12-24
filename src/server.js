@@ -86,7 +86,9 @@ function normalizedUrl(req) {
 export async function handleRequest(req, res) {
   req.headers ||= {};
   const url = normalizedUrl(req);
-  const path = decodeURIComponent(url.pathname).replace(/\/+$/, '') || '/';
+  // Keep the path percent-encoded: episode/series slugs can contain Unicode,
+  // and passing a decoded slug into upstream URLs/Referer headers breaks fetch.
+  const path = url.pathname.replace(/\/+$/, '') || '/';
   const apiBase = requestBase(req);
   const method = req.method || 'GET';
 

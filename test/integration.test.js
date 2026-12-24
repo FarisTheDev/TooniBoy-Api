@@ -16,7 +16,7 @@ test.before(async () => {
     if (path === '/s') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(fixture('search.html')); return; }
     if (path === '/series/spy-x-family/') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(fixture('series.html')); return; }
     if (path === '/series/spy-x-family/season/1') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(fixture('season.html')); return; }
-    if (path === '/episode/black-torch-1x12/') {
+    if (path === '/episode/black-torch-1x12/' || path === '/episode/naruto-shipp%C5%ABden-19x400/') {
       const html = fixture('episode.html')
         .replaceAll('https://rubystm.com/e/1twcfs4iruhg.html', `${base}/embed/ruby`)
         .replaceAll('https://rubystm.com/d/1twcfs4iruhg.html', `${base}/dl/ruby`)
@@ -224,4 +224,13 @@ test('dead and bot-walled media are downgraded by pre-flight probe, never marked
   assert.equal(ep.stats.resolved, 1);
   assert.equal(ep.stats.dead, 1);
   assert.equal(ep.stats.blocked, 1);
+});
+
+test('Unicode episode slugs stay percent-encoded and resolve servers', async () => {
+  const res = await get('/episode/naruto-shipp%C5%ABden-19x400?resolve=1');
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.success, true);
+  assert.equal(body.data.slug, 'naruto-shipp%C5%ABden-19x400');
+  assert.ok(body.stats.resolved >= 1, `expected >=1 resolved server, got ${body.stats.resolved}`);
 });

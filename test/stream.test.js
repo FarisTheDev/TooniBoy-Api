@@ -127,3 +127,18 @@ test('probeMediaUrl validates real media and rejects 404s and HTML bot walls', a
   assert.equal(wall.status, 403);
   assert.ok(wall.blockedBy);
 });
+
+test('buildRequestHeaders keeps Referer/Origin/Cookie ByteString-safe for Unicode slugs', async () => {
+  const { buildRequestHeaders } = await import('../src/http.js');
+  const headers = buildRequestHeaders({
+    url: 'https://vidmoly.net/embed-abc.html',
+    referer: 'https://tooniboy.xyz/episode/naruto-shippūden-19x400/',
+    origin: 'https://tooniboy.xyz',
+    cookie: 'lang=हिन्दी',
+  });
+  for (const value of Object.values(headers)) {
+    assert.doesNotThrow(() => Buffer.from(value, 'latin1'), 'header must be ByteString-safe');
+    assert.equal(/[^\x20-\x7E]/.test(value), false);
+  }
+  assert.match(headers.Referer, /naruto-shipp%C5%ABden-19x400/);
+});
