@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-24T08:22:04.553Z",
+  "generatedAt": "2026-12-24T08:23:50.225Z",
   "upstream": "https://tooniboy.xyz",
   "node": "v22.24.0",
   "checks": {
@@ -11,13 +11,13 @@
       "ok": true,
       "status": 200,
       "error": null,
-      "latestEpisodes": 0,
-      "latestSeries": 0,
+      "latestEpisodes": 9,
+      "latestSeries": 12,
       "schedule": false
     },
     "episode": {
       "ok": true,
-      "slug": "black-torch-1x12",
+      "slug": "naruto-shipp%C5%ABden-19x400",
       "status": 200,
       "error": null,
       "servers": 17,
@@ -33,7 +33,7 @@
     "embed": {
       "ok": true,
       "status": 200,
-      "videoUrl": "https://prx-1350-ant-d.vmpx.online/hls2/04/03067/zvewl7njnpvg_n/master.m3u8?t=vEXFQzRhvYBT_xCk4f7tT-q099C6-PYtbbhH_Npoyk8=&s=1798100530&e=43200&v=&srv=box-1392-h10&i=0.4&sp=0&asn=8075"
+      "videoUrl": "https://prx-1546-ant.vmptp.online/hls2/01/03178/0ruy6ltb4b6u_n/master.m3u8?t=KBo_0P8Mcl7onLPtqMGRkxBs2tghkVzRbmbIu52-ymo=&s=1798100635&e=43200&v=&srv=s-box-w-9&i=0.4&sp=0&asn=8075"
     },
     "stream": {
       "ok": true,
@@ -45,6 +45,12 @@
       "ok": true,
       "status": 200,
       "framable": true
+    },
+    "series": {
+      "ok": true,
+      "slug": "naruto-shippuden-hindi-dub",
+      "status": 200,
+      "episodes": 32
     },
     "search": {
       "ok": true,
