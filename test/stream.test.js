@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { assertPublicUrl, classifyUpstreamBlock, CookieJar, fetchWithWalls } from '../src/http.js';
-import { isMediaUrl, proxyStream, rewriteM3u8 } from '../src/stream.js';
+import { isMediaUrl, probeMediaUrl, proxyStream, rewriteM3u8 } from '../src/stream.js';
 
 test('isMediaUrl accepts media files and HLS paths', () => {
   assert.equal(isMediaUrl('https://cdn.example/hls/master.m3u8?token=1'), true);
@@ -82,4 +82,48 @@ test('proxyStream relays Range bytes and rewrites HLS, never piping challenge HT
   assert.equal(blocked.ok, false);
   assert.equal(blocked.status, 403);
   assert.equal(blocked.body.blockedBy, 'cloudflare');
+});
+
+test('probeMediaUrl validates real media and rejects 404s and HTML bot walls', async t => {
+  const server = createServer((req, res) => {
+    assert.match(req.headers.range || '', /^bytes=/);
+    if (req.url === '/master.m3u8') {
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+      res.end('#EXTM3U\n#EXT-X-VERSION:3\nseg.ts\n');
+      return;
+    }
+    if (req.url === '/chunk.ts') {
+      res.writeHead(206, { 'Content-Type': 'video/mp2t' });
+      res.end(Buffer.from([0x47, 0x40, 0x11, 0x10]));
+      return;
+    }
+    if (req.url === '/missing.mp4') {
+      res.writeHead(404, { 'Content-Type': 'text/html' });
+      res.end('<h1>404 Not Found</h1>');
+      return;
+    }
+    res.writeHead(403, { 'Content-Type': 'text/html', Server: 'cloudflare' });
+    res.end('<title>Just a moment...</title>cf-chl-opt');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  t.after(() => new Promise(resolve => server.close(resolve)));
+
+  const playlist = await probeMediaUrl(`${base}/master.m3u8`, { allowPrivate: true });
+  assert.equal(playlist.ok, true);
+  assert.equal(playlist.status, 200);
+
+  const chunk = await probeMediaUrl(`${base}/chunk.ts`, { allowPrivate: true });
+  assert.equal(chunk.ok, true);
+  assert.equal(chunk.status, 206);
+
+  const dead = await probeMediaUrl(`${base}/missing.mp4`, { allowPrivate: true });
+  assert.equal(dead.ok, false);
+  assert.equal(dead.status, 404);
+  assert.equal(dead.blockedBy, null);
+
+  const wall = await probeMediaUrl(`${base}/wall.m3u8`, { allowPrivate: true });
+  assert.equal(wall.ok, false);
+  assert.equal(wall.status, 403);
+  assert.ok(wall.blockedBy);
 });

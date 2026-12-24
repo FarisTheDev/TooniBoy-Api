@@ -39,11 +39,11 @@ const html = (res, body, status = 200) => {
   res.end(body);
 };
 
-const ok = (res, data, stats) => json(res, {
+const ok = (res, data, stats, extraHeaders = {}) => json(res, {
   success: true,
   data,
   ...(stats ? { stats } : {}),
-});
+}, 200, extraHeaders);
 
 const fail = (res, status, error, extra = {}) => json(res, { success: false, error, ...extra }, status);
 
@@ -156,7 +156,7 @@ export async function handleRequest(req, res) {
     if (m) {
       const resolve = param(url, 'resolve', '1') !== '0';
       const data = await scraper.getEpisode(m[1], { resolve, apiBase });
-      ok(res, data, data.stats);
+      ok(res, data, data.stats, { 'Cache-Control': 'no-store' });
       return;
     }
     if (path === '/catalog') {
@@ -192,7 +192,7 @@ export async function handleRequest(req, res) {
             : null,
           playUrl: `${apiBase}/player?url=${encodeURIComponent(target)}`,
           embedUrl: `${apiBase}/player/embed?url=${encodeURIComponent(target)}`,
-        });
+        }, undefined, { 'Cache-Control': 'no-store' });
       } else {
         res.writeHead(302, { Location: result.redirectTarget, 'Access-Control-Allow-Origin': '*' });
         res.end();

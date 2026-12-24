@@ -51,12 +51,15 @@ Error envelope: `{ "success": false, "error": "...", ... }`
   "embedUrl": "http://localhost:3000/player/embed?url=https%3A%2F%2Frubystm.com%2Fe%2F1twcfs4iruhg.html",
   "status": "resolved",        // resolved | no-media | blocked | dead | unreachable | timeout
   "blockedBy": null,           // cloudflare | challenge | bot-wall | rate-limit
+  "probe": { "ok": true, "status": 206, "checked": 1 },
   "playback": "stream",        // stream | iframe | download
   "type": "embed",             // embed | download
   "working": true,
   "rank": 105
 }
 ```
+
+`working: true` and `status: "resolved"` are only set after a live `Range: bytes=0-1023` pre-flight probe confirms the URL serves real media (not a 404 or an HTML anti-bot challenge). Failed probes downgrade the row to `blocked` (with `blockedBy`), `dead`, or `unreachable`, clear `videoUrl`/`streamUrl`, and rank it last. `/episode` and `/embed?json=1` send `Cache-Control: no-store` so statuses are never served from a stale cache.
 
 Servers are sorted with working (`resolved`) first, then embeddable pages, then download-only mirrors; known dead hosts are ranked last.
 

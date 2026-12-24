@@ -82,7 +82,7 @@ export async function proxyStream(rawUrl, {
     cookie: cookieValue,
     dest: 'video',
     mode: range ? 'cors' : 'no-cors',
-    extra,
+    headers: extra,
     timeoutMs,
     retries: 1,
     allowPrivate,
@@ -141,6 +141,59 @@ export async function proxyStream(rawUrl, {
     };
   }
   return { ok: true, status: res.status, headers, body: res.buffer() };
+}
+
+/**
+ * Tiny Range pre-flight probe used before advertising a resolved URL as
+ * working. A HEAD request is not used because many CDNs reject HEAD; a 0-1KB
+ * range fetch verifies both availability and that the body is real media (not
+ * an HTML anti-bot challenge or a 404 page).
+ */
+export async function probeMediaUrl(rawUrl, {
+  referer = '',
+  cookie = '',
+  timeoutMs = 6000,
+  allowPrivate = false,
+} = {}) {
+  let target;
+  try {
+    target = await assertPublicUrl(rawUrl, { allowPrivate });
+  } catch (err) {
+    return { ok: false, status: 400, blockedBy: null, reason: err.message };
+  }
+
+  const attempt = (ref, cook) => fetchWithWalls(target.toString(), {
+    referer: ref || undefined,
+    origin: ref ? new URL(ref).origin : undefined,
+    cookie: cook || undefined,
+    dest: 'video',
+    mode: 'cors',
+    headers: { Range: 'bytes=0-1023' },
+    timeoutMs,
+    retries: 0,
+    allowPrivate,
+  });
+
+  let res = await attempt(referer || `${target.origin}/`, cookie);
+  if (res.blocked || (!res.ok && res.status >= 400)) {
+    const retry = await attempt(`${target.origin}/`, '');
+    if (!retry.blocked && retry.ok) res = retry;
+  }
+  if (res.blocked) return { ok: false, status: 403, blockedBy: res.blocked, reason: 'anti-bot wall' };
+  if (!res.ok || ![200, 206, 304].includes(res.status)) {
+    return { ok: false, status: res.status || 502, blockedBy: null, reason: `HTTP ${res.status || 0}` };
+  }
+
+  const contentType = String(res.headers?.get('content-type') || '').toLowerCase();
+  const head = res.buffer().subarray(0, 128).toString('utf8').trim();
+  if (contentType.includes('text/html') || /^<(?:!doctype|html)/i.test(head)
+      || /cf-chl-|just a moment|challenge-platform/i.test(head)) {
+    return { ok: false, status: 403, blockedBy: 'challenge', reason: 'HTML challenge page' };
+  }
+  if (/\.m3u8(?:$|[?#])/i.test(target.toString()) && !head.startsWith('#EXTM3U')) {
+    return { ok: false, status: 502, blockedBy: null, reason: 'invalid HLS playlist' };
+  }
+  return { ok: true, status: res.status, blockedBy: null, contentType, url: target.toString() };
 }
 
 export { buildRequestHeaders };

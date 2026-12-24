@@ -370,12 +370,16 @@ export async function resolveEmbed(pageUrl, {
         : best?.ok ? 'no-media'
           : 'unreachable';
 
+  const mediaReferer = (best?.firstIframe && !looksLikeMedia(best.firstIframe))
+    ? best.firstIframe : (pageUrl || referer);
   return {
     ok: best?.ok ?? false,
     status,
     blockedBy: best?.blockedBy ?? null,
     videoUrl: mediaUrls[0] ?? null,
     mediaUrls,
+    referer: mediaReferer,
+    cookie: cookieJar.header(mediaUrls[0] || pageUrl) || '',
     iframeSrc: best?.firstIframe ?? null,
     redirectTarget: mediaUrls[0] ?? best?.firstIframe ?? pageUrl,
     via: browserMedia && !best?.collected.length ? 'browser' : (candidates.length > 1 && mediaUrls.length ? 'rule' : 'static'),
