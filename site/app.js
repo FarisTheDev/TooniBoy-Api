@@ -128,6 +128,9 @@ function renderHome() {
     ['Latest Series', home?.latestSeries || []],
     ['Latest Movies', home?.latestMovies || []],
   ];
+  if (!rails.some(([, items]) => items.length) && (home?.media || []).length) {
+    rails.push(['Catalogue', home.media]);
+  }
   $('homeRails').innerHTML = rails.map(([title, items]) => `
     <h3>${esc(title)} <span class="pill muted">${items.length}</span></h3>
     <div class="list">${items.slice(0, 12).map(item => `
