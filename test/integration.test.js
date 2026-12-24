@@ -12,7 +12,7 @@ test.before(async () => {
   upstream = createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     const path = url.pathname;
-    if (path === '/') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(fixture('home.html')); return; }
+    if (path === '/' || path === '/home') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(fixture('home.html')); return; }
     if (path === '/s') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(fixture('search.html')); return; }
     if (path === '/series/spy-x-family/') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(fixture('series.html')); return; }
     if (path === '/series/spy-x-family/season/1') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(fixture('season.html')); return; }

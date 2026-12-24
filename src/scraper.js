@@ -93,9 +93,12 @@ export class TooniboyScraper {
     return { html, url: res.finalUrl || url, cached: false };
   }
 
+  /** The theme renders rails and schedule on /home; / is the SEO landing page. */
   async getHome() {
-    const { html, url } = await this.getHtml('/');
-    return { url, ...parseHome(html, this.baseUrl) };
+    let page;
+    try { page = await this.getHtml('/home'); }
+    catch { page = await this.getHtml('/'); }
+    return { url: page.url, ...parseHome(page.html, this.baseUrl) };
   }
 
   async search(query, page = 1) {
