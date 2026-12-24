@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-24T15:01:01.528Z",
+  "generatedAt": "2026-12-24T18:08:20.741Z",
   "upstream": "https://tooniboy.xyz",
   "node": "v22.24.0",
   "checks": {
@@ -17,15 +17,15 @@
     },
     "episode": {
       "ok": true,
-      "slug": "naruto-shipp%C5%ABden-19x400",
+      "slug": "the-iceblade-sorcerer-shall-rule-the-world-2x9",
       "status": 200,
       "error": null,
       "servers": 17,
-      "resolved": 5,
+      "resolved": 7,
       "stats": {
         "totalServers": 17,
-        "resolved": 5,
-        "playable": 13,
+        "resolved": 7,
+        "playable": 14,
         "blocked": 1,
         "dead": 0
       }
@@ -33,7 +33,7 @@
     "embed": {
       "ok": true,
       "status": 200,
-      "videoUrl": "https://prx-1546-ant.vmptp.online/hls2/01/03178/0ruy6ltb4b6u_n/master.m3u8?t=wFkuRIcZU2qn7jkkTQl-Jitp2_-P972_h_Y506tfU_E=&s=1798124490&e=43200&v=&srv=s-box-w-9&i=0.4&sp=0&asn=8075"
+      "videoUrl": "https://prx-1566-ant-r.vmpx.online/hls2/01/03179/6lpjjxqajfqm_n/master.m3u8?t=LIseVGOyqbPZdbYbe6DbultcPOUM3Xb7bPFYNy7KqGg=&s=1798135706&e=43200&v=&srv=s-box-f-1&i=0.4&sp=0&asn=8075"
     },
     "stream": {
       "ok": true,
@@ -48,9 +48,9 @@
     },
     "series": {
       "ok": true,
-      "slug": "naruto-shippuden-hindi-dub",
+      "slug": "the-iceblade-sorcerer-shall-rule-the-world",
       "status": 200,
-      "episodes": 32
+      "episodes": 12
     },
     "search": {
       "ok": true,
