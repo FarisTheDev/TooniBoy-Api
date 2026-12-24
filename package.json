@@ -1,0 +1,20 @@
+{
+  "name": "tooniboy-api",
+  "version": "1.0.0",
+  "description": "Hardened anime scraper and universal player API for tooniboy.xyz",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=18.17"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "cli": "node src/cli.js",
+    "test": "node --test test/*.test.js",
+    "verify:players": "node scripts/verify-players.mjs",
+    "smoke": "node scripts/smoke.mjs"
+  },
+  "keywords": ["anime", "scraper", "tooniboy", "hls", "player"],
+  "license": "MIT"
+}
