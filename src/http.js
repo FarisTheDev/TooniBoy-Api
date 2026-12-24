@@ -84,6 +84,10 @@ export function fetchSite(url, referer) {
 }
 
 /** Build browser-faithful request headers, including accurate Sec-Fetch-* context. */
+/** Keep header values ByteString-safe (Node fetch rejects non-ASCII headers). */
+const asciiHeader = value => (value == null ? value
+  : String(value).replace(/[^\x20-\x7E]/g, ch => encodeURIComponent(ch)));
+
 export function buildRequestHeaders({
   url, referer, origin, cookie, dest = 'document', mode, ua, extra = {},
 } = {}) {
@@ -94,14 +98,16 @@ export function buildRequestHeaders({
     'Sec-Fetch-Mode': mode || (dest === 'document' ? 'navigate' : 'cors'),
   };
   if (referer) {
-    headers.Referer = referer;
+    headers.Referer = asciiHeader(referer);
     headers['Sec-Fetch-Site'] = fetchSite(url, referer);
   } else {
     headers['Sec-Fetch-Site'] = 'none';
   }
-  if (origin) headers.Origin = origin;
-  if (cookie) headers.Cookie = cookie;
-  return { ...headers, ...extra };
+  if (origin) headers.Origin = asciiHeader(origin);
+  if (cookie) headers.Cookie = asciiHeader(cookie);
+  return { ...headers, ...Object.fromEntries(
+    Object.entries(extra).map(([key, value]) => [key, asciiHeader(value)]),
+  ) };
 }
 
 /** Per-host cookie jar that survives redirect and embed hops. */

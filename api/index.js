@@ -197,6 +197,7 @@ function fetchSite(url, referer) {
     return "cross-site";
   }
 }
+var asciiHeader = (value) => value == null ? value : String(value).replace(/[^\x20-\x7E]/g, (ch) => encodeURIComponent(ch));
 function buildRequestHeaders({
   url,
   referer,
@@ -214,14 +215,16 @@ function buildRequestHeaders({
     "Sec-Fetch-Mode": mode || (dest === "document" ? "navigate" : "cors")
   };
   if (referer) {
-    headers.Referer = referer;
+    headers.Referer = asciiHeader(referer);
     headers["Sec-Fetch-Site"] = fetchSite(url, referer);
   } else {
     headers["Sec-Fetch-Site"] = "none";
   }
-  if (origin) headers.Origin = origin;
-  if (cookie) headers.Cookie = cookie;
-  return { ...headers, ...extra };
+  if (origin) headers.Origin = asciiHeader(origin);
+  if (cookie) headers.Cookie = asciiHeader(cookie);
+  return { ...headers, ...Object.fromEntries(
+    Object.entries(extra).map(([key, value]) => [key, asciiHeader(value)])
+  ) };
 }
 var CookieJar = class {
   constructor() {
@@ -1817,6 +1820,14 @@ var here = (() => {
   }
 })();
 var DEAD_HOSTS_FILE = (0, import_node_path.join)(here, "..", "data", "dead-hosts.json");
+function encodeSlug(slug) {
+  const value = String(slug || "");
+  try {
+    return encodeURIComponent(decodeURIComponent(value));
+  } catch {
+    return encodeURIComponent(value);
+  }
+}
 async function mapWithConcurrency(items, limit, fn) {
   const results = new Array(items.length);
   let cursor = 0;
@@ -1909,16 +1920,16 @@ var TooniboyScraper = class {
     return { query, ...parseSearch(html2, this.baseUrl) };
   }
   async getSeries(slug) {
-    const { html: html2, url } = await this.getHtml(`/series/${encodeURIComponent(slug)}/`);
+    const { html: html2, url } = await this.getHtml(`/series/${encodeSlug(slug)}/`);
     return { url, ...parseSeries(html2, this.baseUrl, slug) };
   }
   /** The theme's AJAX season fragment: /series/<slug>/season/<n> -> bare <li> nodes. */
   async getSeasonEpisodes(slug, season) {
-    const { html: html2 } = await this.getHtml(`/series/${encodeURIComponent(slug)}/season/${season}`);
+    const { html: html2 } = await this.getHtml(`/series/${encodeSlug(slug)}/season/${season}`);
     return parseEpisodes(html2, this.baseUrl).map((episode) => ({ ...episode, seasonNumber: Number(season) }));
   }
   async getEpisode(slug, { resolve = false, timeoutMs = EMBED_TIMEOUT_MS, apiBase = "" } = {}) {
-    const { html: html2, url } = await this.getHtml(`/episode/${encodeURIComponent(slug)}/`);
+    const { html: html2, url } = await this.getHtml(`/episode/${encodeSlug(slug)}/`);
     const parsed = parseEpisode(html2, this.baseUrl, slug);
     if (!resolve) return { url, ...parsed };
     return this.resolveEpisodeData({ url, ...parsed }, { timeoutMs, apiBase });
@@ -2326,7 +2337,7 @@ function normalizedUrl(req) {
 async function handleRequest(req, res) {
   req.headers ||= {};
   const url = normalizedUrl(req);
-  const path = decodeURIComponent(url.pathname).replace(/\/+$/, "") || "/";
+  const path = url.pathname.replace(/\/+$/, "") || "/";
   const apiBase = requestBase(req);
   const method = req.method || "GET";
   if (method === "OPTIONS") {

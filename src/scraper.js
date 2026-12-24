@@ -27,6 +27,13 @@ const DEAD_HOSTS_FILE = join(here, '..', 'data', 'dead-hosts.json');
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+/** Percent-encode a slug once, whether the caller passed it raw or encoded. */
+function encodeSlug(slug) {
+  const value = String(slug || '');
+  try { return encodeURIComponent(decodeURIComponent(value)); }
+  catch { return encodeURIComponent(value); }
+}
+
 /** Run tasks with a concurrency cap, preserving input order. */
 async function mapWithConcurrency(items, limit, fn) {
   const results = new Array(items.length);
@@ -117,18 +124,18 @@ export class TooniboyScraper {
   }
 
   async getSeries(slug) {
-    const { html, url } = await this.getHtml(`/series/${encodeURIComponent(slug)}/`);
+    const { html, url } = await this.getHtml(`/series/${encodeSlug(slug)}/`);
     return { url, ...parseSeries(html, this.baseUrl, slug) };
   }
 
   /** The theme's AJAX season fragment: /series/<slug>/season/<n> -> bare <li> nodes. */
   async getSeasonEpisodes(slug, season) {
-    const { html } = await this.getHtml(`/series/${encodeURIComponent(slug)}/season/${season}`);
+    const { html } = await this.getHtml(`/series/${encodeSlug(slug)}/season/${season}`);
     return parseEpisodes(html, this.baseUrl).map(episode => ({ ...episode, seasonNumber: Number(season) }));
   }
 
   async getEpisode(slug, { resolve = false, timeoutMs = EMBED_TIMEOUT_MS, apiBase = '' } = {}) {
-    const { html, url } = await this.getHtml(`/episode/${encodeURIComponent(slug)}/`);
+    const { html, url } = await this.getHtml(`/episode/${encodeSlug(slug)}/`);
     const parsed = parseEpisode(html, this.baseUrl, slug);
     if (!resolve) return { url, ...parsed };
     return this.resolveEpisodeData({ url, ...parsed }, { timeoutMs, apiBase });
