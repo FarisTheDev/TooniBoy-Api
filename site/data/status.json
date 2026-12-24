@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-24T12:52:19.947Z",
+  "generatedAt": "2026-12-24T15:01:01.528Z",
   "upstream": "https://tooniboy.xyz",
   "node": "v22.24.0",
   "checks": {
@@ -25,15 +25,15 @@
       "stats": {
         "totalServers": 17,
         "resolved": 5,
-        "playable": 6,
-        "blocked": 2,
+        "playable": 13,
+        "blocked": 1,
         "dead": 0
       }
     },
     "embed": {
       "ok": true,
       "status": 200,
-      "videoUrl": "https://prx-1546-ant.vmptp.online/hls2/01/03178/0ruy6ltb4b6u_n/master.m3u8?t=GYVEWU4LzNt5mhlsryMk--GBxO2UO3gZxgQym5_TnLE=&s=1798116745&e=43200&v=&srv=s-box-w-9&i=0.4&sp=0&asn=8075"
+      "videoUrl": "https://prx-1546-ant.vmptp.online/hls2/01/03178/0ruy6ltb4b6u_n/master.m3u8?t=wFkuRIcZU2qn7jkkTQl-Jitp2_-P972_h_Y506tfU_E=&s=1798124490&e=43200&v=&srv=s-box-w-9&i=0.4&sp=0&asn=8075"
     },
     "stream": {
       "ok": true,
@@ -57,6 +57,22 @@
       "status": 200,
       "error": null,
       "results": 9
+    },
+    "animesalt": {
+      "ok": true,
+      "status": 200,
+      "error": null,
+      "title": "Operation Strix",
+      "servers": 9,
+      "resolved": 1,
+      "languages": [
+        "Default",
+        "Hindi",
+        "Tamil",
+        "Telugu",
+        "English",
+        "Japanese"
+      ]
     }
   },
   "errors": [],
