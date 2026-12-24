@@ -8,6 +8,7 @@
  * not defeat CAPTCHAs, paywalls, or DRM — those require legitimate access.
  */
 
+import { execFile } from 'node:child_process';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import {
@@ -211,6 +212,71 @@ async function solveWithFlareSolverr(targetUrl) {
   }
 }
 
+const CURL_FALLBACK = process.env.CURL_FALLBACK !== '0';
+
+/**
+ * Some CDNs distinguish Node/OpenSSL's ClientHello from curl/Chromium and
+ * issue a TLS-fingerprint challenge even from a clean IP. When the native
+ * fetch hits such a wall, replay the exact same browser request through the
+ * system `curl` binary (zero npm dependencies; gracefully skipped if absent).
+ * SSRF validation has already run before this is called.
+ */
+function curlReplay(url, headers, timeoutMs = TIMEOUT_MS, { method = 'GET', body = undefined } = {}) {
+  if (!CURL_FALLBACK) return Promise.resolve(null);
+  const args = [
+    '-sS', '-i', '--compressed', '--max-redirs', '0',
+    '--max-time', String(Math.max(2, Math.ceil(timeoutMs / 1000))),
+  ];
+  if (method === 'POST' && body != null) args.push('-X', 'POST', '--data', String(body));
+  for (const [key, value] of Object.entries(headers || {})) {
+    if (/^(?:accept-encoding|host|connection|content-length|transfer-encoding)$/i.test(key)) continue;
+    args.push('-H', `${key}: ${value}`);
+  }
+  args.push(url);
+  return new Promise(resolve => {
+    execFile('curl', args, { encoding: 'buffer', maxBuffer: 12 * 1024 * 1024, timeout: timeoutMs + 2000 },
+      (err, stdout) => {
+        if (err || !stdout) { resolve(null); return; }
+        const raw = Buffer.from(stdout);
+        const crlf = raw.indexOf('\r\n\r\n');
+        const lf = raw.indexOf('\n\n');
+        const sep = crlf >= 0 ? crlf : lf;
+        if (sep < 0) { resolve(null); return; }
+        const head = raw.subarray(0, sep).toString('utf8');
+        const body = raw.subarray(sep + (crlf >= 0 ? 4 : 2));
+        const lines = head.split(/\r?\n/);
+        const status = Number(lines[0]?.match(/^HTTP\/\S+\s+(\d{3})/)?.[1] || 0);
+        if (!status) { resolve(null); return; }
+        const responseHeaders = new Headers();
+        const setCookies = [];
+        for (const line of lines.slice(1)) {
+          const idx = line.indexOf(':');
+          if (idx <= 0) continue;
+          const key = line.slice(0, idx).trim();
+          const value = line.slice(idx + 1).trim();
+          try { responseHeaders.append(key, value); } catch { /* skip bad header */ }
+          if (key.toLowerCase() === 'set-cookie') setCookies.push(value);
+        }
+        const contentType = responseHeaders.get('content-type') || '';
+        const blocked = classifyUpstreamBlock(status, contentType, body.subarray(0, 8192).toString('utf8'), responseHeaders);
+        resolve({
+          ok: status >= 200 && status < 300,
+          status,
+          blocked,
+          setCookies,
+          headers: responseHeaders,
+          finalUrl: url,
+          contentType,
+          buffer: () => body,
+          text: () => body.toString('utf8'),
+          json: () => { try { return JSON.parse(body.toString('utf8')); } catch { return null; } },
+          error: null,
+          via: 'curl',
+        });
+      });
+  });
+}
+
 /**
  * Fetch a URL through every wall we legitimately can:
  *   - browser-faithful headers + Referer chain + Sec-Fetch-* context
@@ -236,6 +302,8 @@ export async function fetchWithWalls(url, {
   flaresolverr = Boolean(FLARESOLVERR_URL),
   uaSeed = 0,
   ua = '',
+  method = 'GET',
+  body = undefined,
 } = {}) {
   let current = url;
   let activeHeaders = headers;
@@ -269,7 +337,8 @@ export async function fetchWithWalls(url, {
       try {
         await ensureProxy();
         const options = {
-          method: 'GET',
+          method,
+          ...(body != null ? { body } : {}),
           headers: requestHeaders,
           redirect: 'manual',
           signal: AbortSignal.timeout(timeoutMs),
@@ -321,6 +390,15 @@ export async function fetchWithWalls(url, {
           error: null,
         };
 
+        // A TLS-fingerprint challenge from Node fetch can pass via curl.
+        if (blocked && attempt === retries) {
+          const replayed = await curlReplay(target.toString(), requestHeaders, timeoutMs, { method, body });
+          if (replayed && !replayed.blocked) {
+            cookieJar?.absorb(replayed.setCookies, replayed.finalUrl);
+            return replayed;
+          }
+        }
+
         // Try FlareSolverr once on a Cloudflare/challenge wall.
         if (blocked && flaresolverr && attempt === retries) {
           const solved = await solveWithFlareSolverr(target.toString());
@@ -362,16 +440,16 @@ export async function fetchWithWalls(url, {
 }
 
 /** Convenience: fetch an absolute site path/on-site URL with site-aware Referer. */
-export function fetchSitePage(pathOrUrl, { cookieJar, referer, timeoutMs = TIMEOUT_MS } = {}) {
-  const url = /^https?:\/\//i.test(pathOrUrl) ? pathOrUrl : `${BASE_URL}${pathOrUrl.startsWith('/') ? '' : '/'}${pathOrUrl}`;
+export function fetchSitePage(pathOrUrl, { cookieJar, referer, timeoutMs = TIMEOUT_MS, baseUrl = BASE_URL } = {}) {
+  const url = /^https?:\/\//i.test(pathOrUrl) ? pathOrUrl : `${baseUrl}${pathOrUrl.startsWith('/') ? '' : '/'}${pathOrUrl}`;
   let allowPrivate = false;
   try {
-    const host = new URL(BASE_URL).hostname;
+    const host = new URL(baseUrl).hostname;
     allowPrivate = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
-  } catch { /* BASE_URL invalid */ }
+  } catch { /* baseUrl invalid */ }
   return fetchWithWalls(url, {
     cookieJar,
-    referer: referer || `${BASE_URL}/`,
+    referer: referer || `${baseUrl}/`,
     timeoutMs,
     allowPrivate,
   });

@@ -6,6 +6,18 @@ All endpoints accept `GET` / `HEAD`, answer `OPTIONS` preflight, and send `Acces
 Success envelope: `{ "success": true, "data": { ... }, "stats": { ... } }`
 Error envelope: `{ "success": false, "error": "...", ... }`
 
+### Site selection
+Every route accepts `site=animesalt` (or `site=https://animesalt.cx`, or any custom mirror URL) as a query parameter, or an `x-site` header. Built-in sites are listed in `/health` as `data.sites[]`:
+
+- `tooniboy` → `https://tooniboy.xyz` (or `BASE_URL`) — default
+- `animesalt` → `https://animesalt.cx` — WordPress "Fresh Drops" / "Most-Watched" rails, `?s=` search, and `player.php?data=` multi-language Abyss feeds expanded into individual servers
+
+```bash
+curl "http://localhost:3000/home?site=animesalt"
+curl "http://localhost:3000/search?q=naruto&site=animesalt"
+curl "http://localhost:3000/episode/spy-x-family-1x1?site=animesalt&resolve=1"
+```
+
 ---
 
 ## Catalogue

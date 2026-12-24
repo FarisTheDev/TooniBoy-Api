@@ -1,12 +1,12 @@
 # TooniBoy-Api
 
-A zero-dependency Node.js scraper + playback API for **https://tooniboy.xyz/**.
+A zero-dependency Node.js scraper + playback API for **https://tooniboy.xyz/** and **https://animesalt.cx/**.
 
 It scrapes the catalogue (home rails, weekly schedule, search, series, seasons, episodes, categories, letters, movies), resolves every third-party player and download mirror into playable media, and serves a framable player with automatic server failover.
 
 ```
 npm start                     # HTTP API on 0.0.0.0:3000
-npm test                      # 31 offline tests (fixtures + local mock servers)
+npm test                      # 52 offline tests (fixtures + local mock servers)
 npm run verify:players        # prove which players actually start media
 ```
 
@@ -31,6 +31,9 @@ No `npm install` is required for the core scraper (Node.js >= 18.17). Optional i
 | `X-Frame-Options` / CSP framing blocks | `/player` and `/player/embed` serve everything from your own origin, strip framing headers/CSP, inject a `<base>` tag and recursively proxy nested iframes |
 | Click-to-play overlays | Booster script dismisses overlay/ad layers and presses play |
 | No CORS on stream CDNs | `/stream` proxies media with `Access-Control-Allow-Origin: *`, rewrites every HLS playlist URI (segments, keys, maps, audio variants) and forwards `Range` for seeking |
+| TLS-fingerprint bot walls | When Node fetch draws a Cloudflare TLS challenge, replays the same browser request through the system `curl` binary (zero npm dependencies; `CURL_FALLBACK=0` to disable) |
+| Multi-language audio pickers | Expands `player.php?data=` base64 JSON into one server per audio language (e.g. Anime Salt Abyss Hindi/Tamil/Telugu/English/Japanese) |
+| VPlayer / Ravok HLS APIs | Replays the same-origin `POST /player/index.php?data=<id>&do=getVideo {hash, r}` request to obtain the real `videoSource` HLS URL |
 | Dead / expired servers | Status classification (`dead`, `blocked`, `unreachable`, `no-media`), ranking of working servers first, automatic failover in the browser player, `data/dead-hosts.json` feedback loop |
 
 **Honest limits:** this handles standard scraping walls and hotlink/iframe restrictions. It does not defeat CAPTCHAs, DRM, paywalls, or ISP-level blocks; a few third-party hosts expire links or geo-block datacenter IPs. That is why the player exposes *all* discovered servers, ranks working ones first, and fails over automatically, and why `npm run verify:players` measures real playback instead of assuming it.
@@ -44,6 +47,10 @@ npm start
 curl http://localhost:3000/health
 curl "http://localhost:3000/search?q=naruto"
 curl "http://localhost:3000/episode/black-torch-1x12?resolve=1"
+
+# Anime Salt (every route accepts ?site=animesalt or ?site=https://animesalt.cx)
+curl "http://localhost:3000/home?site=animesalt"
+curl "http://localhost:3000/episode/spy-x-family-1x1?site=animesalt&resolve=1"
 ```
 
 Open `http://localhost:3000/player?slug=black-torch-1x12` in a browser to watch with automatic player failover.
@@ -93,7 +100,8 @@ Copy `.env.example` to `.env` (or export variables). All settings are read at st
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `BASE_URL` | `https://tooniboy.xyz` | Upstream site |
+| `BASE_URL` | `https://tooniboy.xyz` | Default upstream site |
+| `CURL_FALLBACK` | `1` | Replay TLS-challenged requests via system `curl` (zero npm deps) |
 | `HOST` / `PORT` | `0.0.0.0` / `3000` | Bind address |
 | `PUBLIC_URL` | auto from request | Origin used in generated `streamUrl`/`playUrl`/`embedUrl` |
 | `TIMEOUT_MS` / `EMBED_TIMEOUT_MS` | `20000` / `12000` | Page / player resolution timeouts |
@@ -116,6 +124,7 @@ Copy `.env.example` to `.env` (or export variables). All settings are read at st
 See [API.md](API.md) for the full reference. In short:
 
 - **Catalogue:** `/home`, `/search?q=`, `/series/:slug`, `/series/:slug/season/:n`, `/episode/:slug`, `/catalog`, `/category/:path`, `/letter/:letter`, `/movies`
+- **Site selection:** add `?site=animesalt` (or any mirror URL) to catalogue/playback routes; `x-site` header also works.
 - **Playback:** `/embed?url=&referer=&cookie=`, `/stream?url=&referer=&cookie=`, `/player?slug=&cookie=`, `/player?url=`, `/player/embed?url=`, `/proxy?url=`
 
 `cookie=` accepts a browser-session `cf_clearance` (or other clearance cookies) for hosts that challenge serverless IPs; it is propagated to the embed walk, pre-flight probe and generated `streamUrl`. **VPS/local use only** — query-string cookies appear in proxy logs, and Cloudflare binds `cf_clearance` to the IP/UA that solved the challenge, so a cookie obtained on your PC will not work from Vercel.

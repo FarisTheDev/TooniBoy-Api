@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { HOST, PORT, PUBLIC_URL } from './config.js';
+import { BASE_URL, HOST, PORT, PUBLIC_URL, SITES, resolveSite } from './config.js';
 import { TooniboyScraper } from './scraper.js';
 import { proxyStream } from './stream.js';
 import { embedProxyHtml, errorPlayerHtml, playerHtml, videoPlayerHtml } from './player.js';
@@ -15,6 +15,21 @@ import { fetchWithWalls } from './http.js';
 import { looksLikeMedia } from './embed.js';
 
 const scraper = new TooniboyScraper();
+const scrapers = new Map([[scraper.baseUrl, scraper]]);
+
+/** Select the upstream site per request (`?site=animesalt`, `x-site`, or site URL). */
+function scraperFor(url, req = {}) {
+  const selector = param(url, 'site') || req.headers['x-site'] || '';
+  if (!selector) return scraper;
+  const site = resolveSite(selector);
+  if (site.baseUrl === scraper.baseUrl) return scraper;
+  let instance = scrapers.get(site.baseUrl);
+  if (!instance) {
+    instance = new TooniboyScraper({ site: site.baseUrl, baseUrl: site.baseUrl });
+    scrapers.set(site.baseUrl, instance);
+  }
+  return instance;
+}
 
 const json = (res, data, status = 200, extraHeaders = {}) => {
   const body = JSON.stringify(data);
@@ -121,6 +136,12 @@ export async function handleRequest(req, res) {
     ok(res, {
       name: 'TooniBoy-Api',
       baseUrl: scraper.baseUrl,
+      sites: Object.values(SITES).map(site => ({
+        id: site.id,
+        name: site.name,
+        baseUrl: site.id === 'tooniboy' ? BASE_URL : site.baseUrl,
+        selector: `?site=${site.id}`,
+      })),
       status: 'ok',
       endpoints: [
         '/home', '/search?q=', '/series/:slug', '/series/:slug/season/:n',
@@ -133,51 +154,52 @@ export async function handleRequest(req, res) {
   }
 
   try {
+    const sc = scraperFor(url, req);
     // ---- content endpoints -------------------------------------------------
     if (path === '/home') {
-      ok(res, await scraper.getHome());
+      ok(res, await sc.getHome());
       return;
     }
     if (path === '/search') {
       const q = param(url, 'q');
       if (!q) { fail(res, 400, 'Parameter "q" is required.'); return; }
-      ok(res, await scraper.search(q, Number(param(url, 'page', '1')) || 1));
+      ok(res, await sc.search(q, Number(param(url, 'page', '1')) || 1));
       return;
     }
     let m = path.match(/^\/series\/([^/]+)\/season\/(\d+)$/);
     if (m) {
-      ok(res, { slug: m[1], season: Number(m[2]), episodes: await scraper.getSeasonEpisodes(m[1], m[2]) });
+      ok(res, { slug: m[1], season: Number(m[2]), episodes: await sc.getSeasonEpisodes(m[1], m[2]) });
       return;
     }
     m = path.match(/^\/series\/([^/]+)$/);
     if (m) {
-      ok(res, await scraper.getSeries(m[1]));
+      ok(res, await sc.getSeries(m[1]));
       return;
     }
     m = path.match(/^\/episode\/([^/]+)$/);
     if (m) {
       const resolve = param(url, 'resolve', '1') !== '0';
-      const data = await scraper.getEpisode(m[1], {
+      const data = await sc.getEpisode(m[1], {
         resolve, apiBase, cookie: param(url, 'cookie') || undefined,
       });
       ok(res, data, data.stats, { 'Cache-Control': 'no-store' });
       return;
     }
     if (path === '/catalog') {
-      ok(res, await scraper.getCatalog(Number(param(url, 'page', '1')) || 1));
+      ok(res, await sc.getCatalog(Number(param(url, 'page', '1')) || 1));
       return;
     }
     if (path.startsWith('/category/')) {
-      ok(res, await scraper.getCategory(path.slice('/category/'.length), Number(param(url, 'page', '1')) || 1));
+      ok(res, await sc.getCategory(path.slice('/category/'.length), Number(param(url, 'page', '1')) || 1));
       return;
     }
     m = path.match(/^\/letter\/([^/]+)$/);
     if (m) {
-      ok(res, await scraper.getLetter(m[1], Number(param(url, 'page', '1')) || 1));
+      ok(res, await sc.getLetter(m[1], Number(param(url, 'page', '1')) || 1));
       return;
     }
     if (path === '/movies') {
-      ok(res, await scraper.getMovies(Number(param(url, 'page', '1')) || 1));
+      ok(res, await sc.getMovies(Number(param(url, 'page', '1')) || 1));
       return;
     }
 
@@ -185,7 +207,7 @@ export async function handleRequest(req, res) {
     if (path === '/embed') {
       const target = param(url, 'url');
       if (!target) { fail(res, 400, 'Parameter "url" is required.'); return; }
-      const result = await scraper.resolveLink(target, {
+      const result = await sc.resolveLink(target, {
         referer: param(url, 'referer') || undefined,
         cookie: param(url, 'cookie') || undefined,
         ua: param(url, 'ua') || undefined,
@@ -220,7 +242,7 @@ export async function handleRequest(req, res) {
         range: req.headers.range || '',
         inboundCookie: req.headers.cookie || '',
         ua: param(url, 'ua') || req.headers['user-agent'] || '',
-        allowPrivate: scraper.allowPrivate(target),
+        allowPrivate: sc.allowPrivate(target),
       });
       if (!result.ok) { fail(res, result.status, result.body.error || 'Stream unavailable', result.body); return; }
       const headers = { ...result.headers, 'Content-Length': Buffer.byteLength(result.body) };
@@ -241,8 +263,8 @@ export async function handleRequest(req, res) {
         return;
       }
       const response = await fetchWithWalls(target, {
-        referer: param(url, 'referer') || `${scraper.baseUrl}/`,
-        allowPrivate: scraper.allowPrivate(target),
+        referer: param(url, 'referer') || `${sc.baseUrl}/`,
+        allowPrivate: sc.allowPrivate(target),
       });
       if (!response.ok) { html(res, errorPlayerHtml(`Upstream HTTP ${response.status} (${response.blocked || 'unreachable'})`), 502); return; }
       html(res, embedProxyHtml(response.text(), response.finalUrl || target, { apiBase }));
@@ -256,7 +278,7 @@ export async function handleRequest(req, res) {
       let title = param(url, 'title') || 'Tooniboy Player';
       let poster = param(url, 'poster');
       if (slug) {
-        const episode = await scraper.getEpisode(slug, {
+        const episode = await sc.getEpisode(slug, {
           resolve: true, apiBase, cookie: param(url, 'cookie') || undefined,
         });
         servers = episode.servers || [];
@@ -273,8 +295,8 @@ export async function handleRequest(req, res) {
       const target = param(url, 'url');
       if (!target) { fail(res, 400, 'Parameter "url" is required.'); return; }
       const response = await fetchWithWalls(target, {
-        referer: param(url, 'referer') || `${scraper.baseUrl}/`,
-        allowPrivate: scraper.allowPrivate(target),
+        referer: param(url, 'referer') || `${sc.baseUrl}/`,
+        allowPrivate: sc.allowPrivate(target),
       });
       if (!response.ok) { fail(res, 502, `Upstream HTTP ${response.status} (${response.blocked || 'unreachable'})`); return; }
       html(res, embedProxyHtml(response.text(), response.finalUrl || target, { apiBase }));

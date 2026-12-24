@@ -147,6 +147,19 @@ async function main() {
       results: search.body?.data?.results?.length || 0,
     };
 
+    // Verify the second supported site (Anime Salt) and its language feeds.
+    const salt = await getJson(`${api}/episode/spy-x-family-1x1?site=animesalt&resolve=1`, 120_000);
+    const saltServers = salt.body?.data?.servers || [];
+    status.checks.animesalt = {
+      ok: salt.ok && salt.body?.success === true && saltServers.filter(s => s.type === 'embed').length >= 6,
+      status: salt.status,
+      error: salt.error,
+      title: salt.body?.data?.title || null,
+      servers: saltServers.length,
+      resolved: saltServers.filter(s => s.status === 'resolved').length,
+      languages: saltServers.filter(s => s.type === 'embed').map(s => s.language),
+    };
+
     status.ok = Object.values(status.checks).every(check => check.ok !== false);
   } catch (err) {
     status.ok = false;

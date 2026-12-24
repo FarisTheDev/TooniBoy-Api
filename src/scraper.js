@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import {
   BASE_URL, CACHE_TTL_MS, DOWNLOAD_HOST_RE, EMBED_TIMEOUT_MS,
-  KNOWN_DEPRIORITIZED_HOSTS, RESOLVE_CONCURRENCY,
+  KNOWN_DEPRIORITIZED_HOSTS, RESOLVE_CONCURRENCY, resolveSite,
 } from './config.js';
 import { CookieJar, fetchSitePage } from './http.js';
 import { looksLikeMedia, resolveEmbed } from './embed.js';
@@ -50,8 +50,10 @@ async function mapWithConcurrency(items, limit, fn) {
 }
 
 export class TooniboyScraper {
-  constructor({ baseUrl = BASE_URL, cacheTtlMs = CACHE_TTL_MS, concurrency = RESOLVE_CONCURRENCY, deadHosts = null } = {}) {
-    this.baseUrl = baseUrl.replace(/\/+$/, '');
+  constructor({ baseUrl = BASE_URL, site = '', cacheTtlMs = CACHE_TTL_MS, concurrency = RESOLVE_CONCURRENCY, deadHosts = null } = {}) {
+    const profile = resolveSite(site || baseUrl);
+    this.site = profile;
+    this.baseUrl = String(site ? profile.baseUrl : baseUrl).replace(/\/+$/, '');
     this.cookieJar = new CookieJar();
     this.cache = new TtlCache({ ttlMs: cacheTtlMs });
     this.concurrency = concurrency;
@@ -95,7 +97,12 @@ export class TooniboyScraper {
       const hit = this.cache.get(url);
       if (hit) return { html: hit, url, cached: true };
     }
-    const res = await fetchSitePage(url, { cookieJar: this.cookieJar, timeoutMs });
+    const res = await fetchSitePage(url, {
+      cookieJar: this.cookieJar,
+      referer: `${this.baseUrl}/`,
+      baseUrl: this.baseUrl,
+      timeoutMs,
+    });
     if (!res.ok) {
       const err = new Error(`HTTP ${res.status || 0} fetching ${url}${res.blocked ? ` (${res.blocked})` : ''}`);
       err.status = res.status;
@@ -107,18 +114,20 @@ export class TooniboyScraper {
     return { html, url: res.finalUrl || url, cached: false };
   }
 
-  /** The theme renders rails and schedule on /home; / is the SEO landing page. */
+  /** The theme renders rails and schedule on /home; some sites put them on /. */
   async getHome() {
     let page;
-    try { page = await this.getHtml('/home'); }
-    catch { page = await this.getHtml('/'); }
+    try { page = await this.getHtml(this.site.homePath || '/home'); }
+    catch { page = await this.getHtml(this.site.homeFallbackPath || '/'); }
     return { url: page.url, ...parseHome(page.html, this.baseUrl) };
   }
 
   async search(query, page = 1) {
-    const path = page > 1
-      ? `/s?q=${encodeURIComponent(query)}&page=${page}`
-      : `/s?q=${encodeURIComponent(query)}`;
+    const path = this.site.searchPath
+      ? this.site.searchPath(query, page)
+      : (page > 1
+        ? `/s?q=${encodeURIComponent(query)}&page=${page}`
+        : `/s?q=${encodeURIComponent(query)}`);
     const { html } = await this.getHtml(path);
     return { query, ...parseSearch(html, this.baseUrl) };
   }
@@ -197,7 +206,7 @@ export class TooniboyScraper {
 
     const resolved = await mapWithConcurrency(unique, this.concurrency, async server => {
       const result = await resolveEmbed(server.originalUrl, {
-        referer: episode.url || `${this.baseUrl}/`,
+        referer: server.referer || episode.url || `${this.baseUrl}/`,
         cookie,
         timeoutMs,
         allowPrivate: this.allowPrivate(server.originalUrl),
@@ -234,7 +243,8 @@ export class TooniboyScraper {
         ? `${apiBase}/player/embed?url=${encodeURIComponent(server.originalUrl)}`
         : `/player/embed?url=${encodeURIComponent(server.originalUrl)}`;
       const working = result.status === 'resolved';
-      const embeddable = working || (result.status !== 'dead' && result.status !== 'unreachable' && !!result.iframeSrc);
+      const embeddable = working || (result.status !== 'dead' && result.status !== 'unreachable'
+        && (!!result.iframeSrc || (server.type === 'embed' && result.ok)));
       const hostScore = this.hostScore(server.originalUrl);
       return {
         index: index + 1,
