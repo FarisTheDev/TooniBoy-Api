@@ -42,6 +42,16 @@ test.before(async () => {
       res.end(`#EXTM3U\n${base}/media/seg1.ts\n`);
       return;
     }
+    if (path === '/embed/clearance') {
+      if (req.headers.cookie?.includes('cf_clearance=ok') && req.headers['user-agent'] === 'TestBrowserUA') {
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end(`<html><body><iframe src="${base}/media/master.m3u8"></iframe></body></html>`);
+      } else {
+        res.writeHead(403, { 'Content-Type': 'text/html', Server: 'cloudflare' });
+        res.end('<title>Just a moment...</title>cf-chl-opt');
+      }
+      return;
+    }
     if (path === '/embed/dead-video') {
       res.writeHead(200, { 'Content-Type': 'text/html' });
       res.end(`<html><body><iframe src="${base}/media/dead.m3u8"></iframe></body></html>`);
@@ -246,4 +256,15 @@ test('embed and episode accept a clearance cookie and propagate it to streamUrl'
   const ep = await get(`/episode/black-torch-1x12?resolve=1&cookie=${encodeURIComponent(cookie)}`);
   assert.equal(ep.status, 200);
   assert.equal((await ep.json()).success, true);
+});
+
+test('embed walk sends clearance cookie with the matching User-Agent', async () => {
+  const url = `${base}/embed/clearance`;
+  const blocked = await (await get(`/embed?url=${encodeURIComponent(url)}&json=1`)).json();
+  assert.equal(blocked.data.status, 'blocked');
+
+  const solved = await (await get(`/embed?url=${encodeURIComponent(url)}&json=1`
+    + `&cookie=${encodeURIComponent('cf_clearance=ok')}&ua=${encodeURIComponent('TestBrowserUA')}`)).json();
+  assert.equal(solved.data.status, 'resolved');
+  assert.match(solved.data.videoUrl, /\/media\/master\.m3u8$/);
 });

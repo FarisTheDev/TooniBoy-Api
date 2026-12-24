@@ -64,6 +64,7 @@ var BROWSER_FALLBACK = envBool("BROWSER_FALLBACK", false);
 var BROWSER_PATH = process.env.PLAYWRIGHT_CHROME_PATH || process.env.PUPPETEER_EXECUTABLE_PATH || "";
 var BROWSER_HEADLESS = envBool("BROWSER_HEADLESS", true);
 var BROWSER_PROFILE_DIR = process.env.BROWSER_PROFILE_DIR || "";
+var BROWSER_CHALLENGE_WAIT_MS = envNum("BROWSER_CHALLENGE_WAIT_MS", 15e3);
 var DEFAULT_USER_AGENTS = [
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
@@ -343,7 +344,8 @@ async function fetchWithWalls(url, {
   maxRedirects = 5,
   allowPrivate = false,
   flaresolverr = Boolean(FLARESOLVERR_URL),
-  uaSeed = 0
+  uaSeed = 0,
+  ua = ""
 } = {}) {
   let current = url;
   let activeHeaders = headers;
@@ -368,7 +370,7 @@ async function fetchWithWalls(url, {
         origin: activeOrigin,
         cookie: combinedCookie,
         dest,
-        ua: pickUserAgent(uaSeed + attempt),
+        ua: ua || pickUserAgent(uaSeed + attempt),
         extra: activeHeaders
       });
       try {
@@ -509,11 +511,42 @@ var CHROME_ARGS = [
   "--no-sandbox",
   "--disable-setuid-sandbox",
   "--disable-dev-shm-usage",
-  "--disable-blink-features=AutomationControlled"
+  "--disable-blink-features=AutomationControlled",
+  "--disable-features=IsolateOrigins,site-per-process"
 ];
 var PLAY_SELECTORS = [".play-btn", "[class*=play]", "button", "video"];
 function cookiesToHeader(cookies = []) {
   return cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+}
+function hasClearance(cookies = []) {
+  return cookies.some((c) => /^(?:cf_clearance|__cf_bm)$/i.test(c.name));
+}
+var sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitForChallenge(getCookies, timeoutMs) {
+  const deadline = Date.now() + Math.max(1e3, Math.min(BROWSER_CHALLENGE_WAIT_MS, timeoutMs));
+  while (Date.now() < deadline) {
+    const cookies = await getCookies().catch(() => []);
+    if (hasClearance(cookies)) return cookies;
+    await sleep2(400);
+  }
+  return getCookies().catch(() => []);
+}
+function collectMedia(mediaRequests, htmlPages) {
+  const found = new Set(mediaRequests.filter((u) => BROWSER_MEDIA_RE.test(u)));
+  for (const { url, text } of htmlPages) {
+    for (const candidate of extractMediaUrls(text, url)) {
+      if (BROWSER_MEDIA_RE.test(candidate)) found.add(candidate);
+    }
+  }
+  return [...found].find((u) => /\.m3u8|\.mp4/i.test(u)) || [...found][0] || null;
+}
+function firstPlayerIframe(htmlPages, targetUrl) {
+  for (const { url, text } of htmlPages) {
+    for (const iframe of extractIframeUrls(text, url)) {
+      if (!BROWSER_MEDIA_RE.test(iframe)) return iframe;
+    }
+  }
+  return null;
 }
 async function solveWithPlaywright(targetUrl, { referer, timeoutMs, profileDir }) {
   let playwright;
@@ -534,13 +567,26 @@ async function solveWithPlaywright(targetUrl, { referer, timeoutMs, profileDir }
     if (profileDir) await (0, import_promises2.mkdir)(profileDir, { recursive: true });
     context = profileDir ? await playwright.launchPersistentContext(profileDir, options) : await (await playwright.launch(options)).newContext(options);
     const page = context.pages?.()[0] || await context.newPage();
-    const media = [];
-    page.on("request", (req) => {
+    const mediaRequests = [];
+    const htmlPages = [];
+    const record = (req) => {
       const u = typeof req.url === "function" ? req.url() : req.url();
-      if (BROWSER_MEDIA_RE.test(u) && !media.includes(u)) media.push(u);
+      if (BROWSER_MEDIA_RE.test(u) && !mediaRequests.includes(u)) mediaRequests.push(u);
+    };
+    page.on("request", record);
+    page.on("response", async (resp) => {
+      const ct = resp.headers?.()?.["content-type"] || "";
+      if (/html/i.test(ct) || resp.url() === targetUrl) {
+        htmlPages.push({ url: resp.url(), text: await resp.text().catch(() => "") });
+      }
     });
     try {
       await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs });
+      const cookies = await waitForChallenge(() => context.cookies(), Math.min(timeoutMs, BROWSER_CHALLENGE_WAIT_MS));
+      if (hasClearance(cookies)) {
+        await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs }).catch(() => {
+        });
+      }
       for (const selector of PLAY_SELECTORS) {
         try {
           const el = page.locator(selector).first();
@@ -548,14 +594,28 @@ async function solveWithPlaywright(targetUrl, { referer, timeoutMs, profileDir }
         } catch {
         }
       }
-      await page.waitForTimeout(Math.min(4e3, timeoutMs / 2));
+      await page.waitForTimeout(Math.min(4e3, timeoutMs / 4));
+      for (const frame of page.frames()) {
+        const text = await frame.content().catch(() => "");
+        if (text) htmlPages.push({ url: frame.url() || targetUrl, text });
+      }
+      const iframe = collectMedia(mediaRequests, htmlPages) ? null : firstPlayerIframe(htmlPages, targetUrl);
+      if (iframe) {
+        await page.goto(iframe, { waitUntil: "domcontentloaded", timeout: timeoutMs }).catch(() => {
+        });
+        await page.waitForTimeout(Math.min(4e3, timeoutMs / 4));
+        for (const frame of page.frames()) {
+          const text = await frame.content().catch(() => "");
+          if (text) htmlPages.push({ url: frame.url() || iframe, text });
+        }
+      }
     } catch {
     }
-    const cookies = cookiesToHeader(await context.cookies().catch(() => []));
     return {
       engine: "playwright",
-      media: media.find((u) => /\.m3u8|\.mp4/i.test(u)) || null,
-      cookies,
+      media: collectMedia(mediaRequests, htmlPages),
+      html: htmlPages.map((p) => p.text).join("\n"),
+      cookies: cookiesToHeader(await context.cookies().catch(() => [])),
       userAgent: BROWSER_USER_AGENT
     };
   } catch {
@@ -585,13 +645,25 @@ async function solveWithPuppeteer(targetUrl, { referer, timeoutMs, profileDir })
     const page = await browser.newPage();
     await page.setUserAgent(BROWSER_USER_AGENT);
     if (referer) await page.setExtraHTTPHeaders({ Referer: referer });
-    const media = [];
+    const mediaRequests = [];
+    const htmlPages = [];
     page.on("request", (req) => {
       const u = req.url();
-      if (BROWSER_MEDIA_RE.test(u) && !media.includes(u)) media.push(u);
+      if (BROWSER_MEDIA_RE.test(u) && !mediaRequests.includes(u)) mediaRequests.push(u);
+    });
+    page.on("response", async (resp) => {
+      const ct = resp.headers()["content-type"] || "";
+      if (/html/i.test(ct) || resp.url() === targetUrl) {
+        htmlPages.push({ url: resp.url(), text: await resp.text().catch(() => "") });
+      }
     });
     try {
       await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs });
+      const cookies = await waitForChallenge(() => page.cookies(targetUrl), Math.min(timeoutMs, BROWSER_CHALLENGE_WAIT_MS));
+      if (hasClearance(cookies)) {
+        await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs }).catch(() => {
+        });
+      }
       for (const selector of PLAY_SELECTORS) {
         try {
           const el = await page.$(selector);
@@ -599,14 +671,28 @@ async function solveWithPuppeteer(targetUrl, { referer, timeoutMs, profileDir })
         } catch {
         }
       }
-      await new Promise((r) => setTimeout(r, Math.min(4e3, timeoutMs / 2)));
+      await sleep2(Math.min(4e3, timeoutMs / 4));
+      for (const frame of page.frames()) {
+        const text = await frame.content().catch(() => "");
+        if (text) htmlPages.push({ url: frame.url() || targetUrl, text });
+      }
+      const iframe = collectMedia(mediaRequests, htmlPages) ? null : firstPlayerIframe(htmlPages, targetUrl);
+      if (iframe) {
+        await page.goto(iframe, { waitUntil: "domcontentloaded", timeout: timeoutMs }).catch(() => {
+        });
+        await sleep2(Math.min(4e3, timeoutMs / 4));
+        for (const frame of page.frames()) {
+          const text = await frame.content().catch(() => "");
+          if (text) htmlPages.push({ url: frame.url() || iframe, text });
+        }
+      }
     } catch {
     }
-    const cookies = cookiesToHeader(await page.cookies(targetUrl).catch(() => []));
     return {
       engine: "puppeteer",
-      media: media.find((u) => /\.m3u8|\.mp4/i.test(u)) || null,
-      cookies,
+      media: collectMedia(mediaRequests, htmlPages),
+      html: htmlPages.map((p) => p.text).join("\n"),
+      cookies: cookiesToHeader(await page.cookies(targetUrl).catch(() => [])),
       userAgent: BROWSER_USER_AGENT
     };
   } catch {
@@ -619,8 +705,9 @@ async function solveWithPuppeteer(targetUrl, { referer, timeoutMs, profileDir })
 async function solveWithBrowser(targetUrl, { referer = "", timeoutMs = EMBED_TIMEOUT_MS } = {}) {
   if (!BROWSER_FALLBACK) return null;
   const profileDir = BROWSER_PROFILE_DIR ? (0, import_node_path.resolve)(BROWSER_PROFILE_DIR) : "";
+  const budget = Math.max(timeoutMs, BROWSER_CHALLENGE_WAIT_MS + 8e3);
   for (const solver of [solveWithPlaywright, solveWithPuppeteer]) {
-    const result = await solver(targetUrl, { referer, timeoutMs, profileDir });
+    const result = await solver(targetUrl, { referer, timeoutMs: budget, profileDir });
     if (result) return result;
   }
   return null;
@@ -1224,7 +1311,15 @@ function playerUrlCandidates(url) {
   }
   return candidates;
 }
-async function walkCandidate(startUrl, { referer, cookieJar, timeoutMs, fetchTimeoutMs, allowPrivate }) {
+async function walkCandidate(startUrl, {
+  referer,
+  cookieJar,
+  cookie = "",
+  ua = "",
+  timeoutMs,
+  fetchTimeoutMs,
+  allowPrivate
+}) {
   const startedAt = Date.now();
   const visited = /* @__PURE__ */ new Set();
   const collected = [];
@@ -1243,6 +1338,8 @@ async function walkCandidate(startUrl, { referer, cookieJar, timeoutMs, fetchTim
     const hopReferer = hop === 0 ? referer : previousUrl;
     const res = await fetchWithWalls(current, {
       referer: hopReferer,
+      cookie,
+      ua,
       cookieJar,
       timeoutMs: Math.min(fetchTimeoutMs, Math.max(1500, timeoutMs - (Date.now() - startedAt))),
       retries: 0,
@@ -1304,6 +1401,7 @@ ${unpacked}` : html2, current)) {
 async function resolveEmbed(pageUrl, {
   referer = null,
   cookie = "",
+  ua = "",
   timeoutMs = EMBED_TIMEOUT_MS,
   fetchTimeoutMs = Math.min(8e3, TIMEOUT_MS),
   allowPrivate = false,
@@ -1323,6 +1421,8 @@ async function resolveEmbed(pageUrl, {
     const walk = await walkCandidate(candidate, {
       referer,
       cookieJar,
+      cookie,
+      ua,
       timeoutMs: remaining,
       fetchTimeoutMs: Math.min(fetchTimeoutMs, remaining),
       allowPrivate
@@ -1331,15 +1431,42 @@ async function resolveEmbed(pageUrl, {
     if (!best || walk.collected.length > best.collected.length || !best.collected.length && walk.ok) best = walk;
     if (walk.collected.length) break;
   }
-  const mediaUrls = best?.collected ?? [];
+  let mediaUrls = best?.collected ?? [];
   if (!mediaUrls.length && browser && Date.now() - startedAt < timeoutMs) {
     browserInfo = await solveWithBrowser(pageUrl, {
       referer: referer || pageUrl,
       timeoutMs: Math.max(2e3, timeoutMs - (Date.now() - startedAt))
     });
     browserMedia = browserInfo?.media || null;
-    if (browserInfo?.cookies) cookieJar.absorb(browserInfo.cookies.split(/;\s*/), pageUrl);
-    if (browserMedia) mediaUrls.push(browserMedia);
+    const browserHtmlMedia = browserInfo?.html ? extractMediaUrls(browserInfo.html, pageUrl).filter(looksLikeMedia) : [];
+    if (browserInfo?.cookies) {
+      cookieJar.absorb(browserInfo.cookies.split(/;\s*/), pageUrl);
+      const retryCookie = browserInfo.cookies;
+      const retryUa = browserInfo.userAgent || ua;
+      for (const candidate of candidates) {
+        if (Date.now() - startedAt > timeoutMs) break;
+        const remaining = Math.max(1500, timeoutMs - (Date.now() - startedAt));
+        const walk = await walkCandidate(candidate, {
+          referer,
+          cookieJar,
+          cookie: retryCookie,
+          ua: retryUa,
+          timeoutMs: remaining,
+          fetchTimeoutMs: Math.min(fetchTimeoutMs, remaining),
+          allowPrivate
+        });
+        if (walk.collected.length) {
+          best = walk;
+          break;
+        }
+        if (!best?.blockedBy && walk.blockedBy) best = walk;
+      }
+    }
+    mediaUrls = best?.collected ?? [];
+    if (!mediaUrls.length && browserMedia) mediaUrls.push(browserMedia);
+    for (const url of browserHtmlMedia) {
+      if (!mediaUrls.includes(url)) mediaUrls.push(url);
+    }
   }
   const status = mediaUrls.length ? "resolved" : best?.blockedBy ? "blocked" : best?.dead ? "dead" : best?.ok ? "no-media" : "unreachable";
   const mediaReferer = best?.firstIframe && !looksLikeMedia(best.firstIframe) ? best.firstIframe : pageUrl || referer;
@@ -1353,8 +1480,9 @@ async function resolveEmbed(pageUrl, {
     cookie: cookieJar.header(mediaUrls[0] || pageUrl) || "",
     iframeSrc: best?.firstIframe ?? null,
     redirectTarget: mediaUrls[0] ?? best?.firstIframe ?? pageUrl,
-    via: browserMedia && !best?.collected.length ? `browser:${browserInfo?.engine || "unknown"}` : candidates.length > 1 && mediaUrls.length ? "rule" : "static",
+    via: browserInfo && mediaUrls.length ? `browser:${browserInfo.engine}` : candidates.length > 1 && mediaUrls.length ? "rule" : "static",
     browser: browserInfo ? { engine: browserInfo.engine, userAgent: browserInfo.userAgent } : null,
+    userAgent: browserInfo?.userAgent || "",
     candidatesTried: tried,
     hops: best?.hops ?? 0,
     httpStatus: best?.httpStatus ?? 0,
@@ -1406,7 +1534,8 @@ async function proxyStream(rawUrl, {
   range = "",
   inboundCookie = "",
   allowPrivate = false,
-  timeoutMs = STREAM_TIMEOUT_MS
+  timeoutMs = STREAM_TIMEOUT_MS,
+  ua = ""
 } = {}) {
   let target;
   try {
@@ -1429,7 +1558,8 @@ async function proxyStream(rawUrl, {
     headers: extra,
     timeoutMs,
     retries: 1,
-    allowPrivate
+    allowPrivate,
+    ua
   });
   if (res.blocked) {
     const retry = await fetchWithWalls(target.toString(), {
@@ -1439,7 +1569,8 @@ async function proxyStream(rawUrl, {
       extra,
       timeoutMs,
       retries: 0,
-      allowPrivate
+      allowPrivate,
+      ua
     });
     if (!retry.blocked && retry.ok) res = retry;
   }
@@ -1482,7 +1613,8 @@ async function probeMediaUrl(rawUrl, {
   referer = "",
   cookie = "",
   timeoutMs = 6e3,
-  allowPrivate = false
+  allowPrivate = false,
+  ua = ""
 } = {}) {
   let target;
   try {
@@ -1499,7 +1631,8 @@ async function probeMediaUrl(rawUrl, {
     headers: { Range: "bytes=0-1023" },
     timeoutMs,
     retries: 0,
-    allowPrivate
+    allowPrivate,
+    ua
   });
   let res = await attempt(referer || `${target.origin}/`, cookie);
   if (res.blocked || !res.ok && res.status >= 400) {
@@ -2050,11 +2183,12 @@ var TooniboyScraper = class {
     const { html: html2 } = await this.getHtml(url);
     return { page, ...parseListing(html2, this.baseUrl) };
   }
-  async resolveLink(url, { referer = null, cookie = "", timeoutMs = EMBED_TIMEOUT_MS } = {}) {
+  async resolveLink(url, { referer = null, cookie = "", ua = "", timeoutMs = EMBED_TIMEOUT_MS } = {}) {
     await this.loadDeadHosts();
     return resolveEmbed(url, {
       referer: referer || `${this.baseUrl}/`,
       cookie,
+      ua,
       timeoutMs,
       allowPrivate: this.allowPrivate(url)
     });
@@ -2085,6 +2219,7 @@ var TooniboyScraper = class {
       const verified = result.status === "resolved" ? await verifyResolvedMedia(result, {
         episodeUrl: episode.url || `${this.baseUrl}/`,
         cookie: result.cookie || cookie,
+        ua: result.userAgent || void 0,
         allowPrivate: (url) => this.allowPrivate(url)
       }) : {
         status: result.status,
@@ -2097,7 +2232,7 @@ var TooniboyScraper = class {
     });
     const servers = resolved.map(({ server, result }, index) => {
       const streamReferer = result.referer && !looksLikeMedia(result.referer) ? result.referer : result.iframeSrc || server.originalUrl;
-      const streamUrl = result.videoUrl && apiBase ? `${apiBase}/stream?url=${encodeURIComponent(result.videoUrl)}&referer=${encodeURIComponent(streamReferer)}` + (result.cookie ? `&cookie=${encodeURIComponent(result.cookie)}` : "") : null;
+      const streamUrl = result.videoUrl && apiBase ? `${apiBase}/stream?url=${encodeURIComponent(result.videoUrl)}&referer=${encodeURIComponent(streamReferer)}` + (result.cookie ? `&cookie=${encodeURIComponent(result.cookie)}` : "") + (result.userAgent ? `&ua=${encodeURIComponent(result.userAgent)}` : "") : null;
       const playUrl = apiBase ? `${apiBase}/player?url=${encodeURIComponent(server.originalUrl)}` : `/player?url=${encodeURIComponent(server.originalUrl)}`;
       const embedUrl = apiBase ? `${apiBase}/player/embed?url=${encodeURIComponent(server.originalUrl)}` : `/player/embed?url=${encodeURIComponent(server.originalUrl)}`;
       const working = result.status === "resolved";
@@ -2144,7 +2279,7 @@ var TooniboyScraper = class {
     };
   }
 };
-async function verifyResolvedMedia(result, { episodeUrl, cookie = "", allowPrivate }) {
+async function verifyResolvedMedia(result, { episodeUrl, cookie = "", ua = "", allowPrivate }) {
   const candidates = (result.mediaUrls || []).filter(Boolean).slice(0, 2);
   if (!candidates.length) {
     return { status: "unreachable", blockedBy: result.blockedBy || null, videoUrl: null, mediaUrls: [], probe: null };
@@ -2153,6 +2288,7 @@ async function verifyResolvedMedia(result, { episodeUrl, cookie = "", allowPriva
   const probes = await Promise.all(candidates.map((url) => probeMediaUrl(url, {
     referer,
     cookie: cookie || result.cookie || "",
+    ua,
     allowPrivate: allowPrivate(url),
     timeoutMs: 4e3
   }).catch((err) => ({ ok: false, status: 0, blockedBy: null, reason: err?.message || "probe failed" }))));
@@ -2543,13 +2679,14 @@ async function handleRequest(req, res) {
       }
       const result = await scraper.resolveLink(target, {
         referer: param(url, "referer") || void 0,
-        cookie: param(url, "cookie") || void 0
+        cookie: param(url, "cookie") || void 0,
+        ua: param(url, "ua") || void 0
       });
       if (param(url, "json") === "1") {
         const streamReferer = result.referer || result.iframeSrc || target;
         ok(res, {
           ...result,
-          streamUrl: result.videoUrl ? `${apiBase}/stream?url=${encodeURIComponent(result.videoUrl)}&referer=${encodeURIComponent(streamReferer)}` + (result.cookie ? `&cookie=${encodeURIComponent(result.cookie)}` : "") : null,
+          streamUrl: result.videoUrl ? `${apiBase}/stream?url=${encodeURIComponent(result.videoUrl)}&referer=${encodeURIComponent(streamReferer)}` + (result.cookie ? `&cookie=${encodeURIComponent(result.cookie)}` : "") + (result.userAgent ? `&ua=${encodeURIComponent(result.userAgent)}` : "") : null,
           playUrl: `${apiBase}/player?url=${encodeURIComponent(target)}`,
           embedUrl: `${apiBase}/player/embed?url=${encodeURIComponent(target)}`
         }, void 0, { "Cache-Control": "no-store" });
@@ -2571,6 +2708,7 @@ async function handleRequest(req, res) {
         cookie: param(url, "cookie"),
         range: req.headers.range || "",
         inboundCookie: req.headers.cookie || "",
+        ua: param(url, "ua") || req.headers["user-agent"] || "",
         allowPrivate: scraper.allowPrivate(target)
       });
       if (!result.ok) {

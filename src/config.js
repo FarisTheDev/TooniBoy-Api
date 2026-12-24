@@ -33,6 +33,7 @@ export const BROWSER_FALLBACK = envBool('BROWSER_FALLBACK', false);
 export const BROWSER_PATH = process.env.PLAYWRIGHT_CHROME_PATH || process.env.PUPPETEER_EXECUTABLE_PATH || '';
 export const BROWSER_HEADLESS = envBool('BROWSER_HEADLESS', true);
 export const BROWSER_PROFILE_DIR = process.env.BROWSER_PROFILE_DIR || '';
+export const BROWSER_CHALLENGE_WAIT_MS = envNum('BROWSER_CHALLENGE_WAIT_MS', 15000);
 
 export const DEFAULT_USER_AGENTS = [
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',

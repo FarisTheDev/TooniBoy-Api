@@ -188,6 +188,7 @@ export async function handleRequest(req, res) {
       const result = await scraper.resolveLink(target, {
         referer: param(url, 'referer') || undefined,
         cookie: param(url, 'cookie') || undefined,
+        ua: param(url, 'ua') || undefined,
       });
       if (param(url, 'json') === '1') {
         const streamReferer = result.referer || result.iframeSrc || target;
@@ -197,6 +198,7 @@ export async function handleRequest(req, res) {
             ? `${apiBase}/stream?url=${encodeURIComponent(result.videoUrl)}`
               + `&referer=${encodeURIComponent(streamReferer)}`
               + (result.cookie ? `&cookie=${encodeURIComponent(result.cookie)}` : '')
+              + (result.userAgent ? `&ua=${encodeURIComponent(result.userAgent)}` : '')
             : null,
           playUrl: `${apiBase}/player?url=${encodeURIComponent(target)}`,
           embedUrl: `${apiBase}/player/embed?url=${encodeURIComponent(target)}`,
@@ -217,6 +219,7 @@ export async function handleRequest(req, res) {
         cookie: param(url, 'cookie'),
         range: req.headers.range || '',
         inboundCookie: req.headers.cookie || '',
+        ua: param(url, 'ua') || req.headers['user-agent'] || '',
         allowPrivate: scraper.allowPrivate(target),
       });
       if (!result.ok) { fail(res, result.status, result.body.error || 'Stream unavailable', result.body); return; }

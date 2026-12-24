@@ -167,11 +167,12 @@ export class TooniboyScraper {
     return { page, ...parseListing(html, this.baseUrl) };
   }
 
-  async resolveLink(url, { referer = null, cookie = '', timeoutMs = EMBED_TIMEOUT_MS } = {}) {
+  async resolveLink(url, { referer = null, cookie = '', ua = '', timeoutMs = EMBED_TIMEOUT_MS } = {}) {
     await this.loadDeadHosts();
     return resolveEmbed(url, {
       referer: referer || `${this.baseUrl}/`,
       cookie,
+      ua,
       timeoutMs,
       allowPrivate: this.allowPrivate(url),
     });
@@ -207,6 +208,7 @@ export class TooniboyScraper {
         ? await verifyResolvedMedia(result, {
           episodeUrl: episode.url || `${this.baseUrl}/`,
           cookie: result.cookie || cookie,
+          ua: result.userAgent || undefined,
           allowPrivate: url => this.allowPrivate(url),
         })
         : {
@@ -223,6 +225,7 @@ export class TooniboyScraper {
         ? `${apiBase}/stream?url=${encodeURIComponent(result.videoUrl)}`
           + `&referer=${encodeURIComponent(streamReferer)}`
           + (result.cookie ? `&cookie=${encodeURIComponent(result.cookie)}` : '')
+          + (result.userAgent ? `&ua=${encodeURIComponent(result.userAgent)}` : '')
         : null;
       const playUrl = apiBase
         ? `${apiBase}/player?url=${encodeURIComponent(server.originalUrl)}`
@@ -280,7 +283,7 @@ export class TooniboyScraper {
  * as playable. Returns the first URL that actually serves media, or a precise
  * downgraded status (blocked / dead / unreachable) when all candidates fail.
  */
-async function verifyResolvedMedia(result, { episodeUrl, cookie = '', allowPrivate }) {
+async function verifyResolvedMedia(result, { episodeUrl, cookie = '', ua = '', allowPrivate }) {
   const candidates = (result.mediaUrls || []).filter(Boolean).slice(0, 2);
   if (!candidates.length) {
     return { status: 'unreachable', blockedBy: result.blockedBy || null, videoUrl: null, mediaUrls: [], probe: null };
@@ -289,6 +292,7 @@ async function verifyResolvedMedia(result, { episodeUrl, cookie = '', allowPriva
   const probes = await Promise.all(candidates.map(url => probeMediaUrl(url, {
     referer,
     cookie: cookie || result.cookie || '',
+    ua,
     allowPrivate: allowPrivate(url),
     timeoutMs: 4000,
   }).catch(err => ({ ok: false, status: 0, blockedBy: null, reason: err?.message || 'probe failed' }))));
