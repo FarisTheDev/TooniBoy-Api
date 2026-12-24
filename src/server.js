@@ -47,15 +47,19 @@ const fail = (res, status, error, extra = {}) => json(res, { success: false, err
 
 function requestBase(req) {
   if (PUBLIC_URL) return PUBLIC_URL;
-  const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
-  return `${proto}://${req.headers.host || `localhost:${PORT}`}`;
+  const proto = String(req.headers['x-forwarded-proto'] || (process.env.VERCEL ? 'https' : 'http'))
+    .split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host
+    || process.env.VERCEL_URL || `localhost:${PORT}`).split(',')[0].trim();
+  return `${proto}://${host}`;
 }
 
 function param(url, name, fallback = '') {
   return url.searchParams.get(name) ?? fallback;
 }
 
-async function handle(req, res) {
+/** Request handler usable both by the standalone HTTP server and Vercel Functions. */
+export async function handleRequest(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const path = decodeURIComponent(url.pathname).replace(/\/+$/, '') || '/';
   const apiBase = requestBase(req);
@@ -240,7 +244,7 @@ async function handle(req, res) {
 
 export function startServer({ host = HOST, port = PORT } = {}) {
   const server = createServer((req, res) => {
-    handle(req, res).catch(err => {
+    handleRequest(req, res).catch(err => {
       console.error('[server] unhandled:', err);
       if (!res.headersSent) fail(res, 500, 'Internal error');
       else res.end();

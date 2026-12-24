@@ -74,6 +74,19 @@ npm run verify:players -- --backend puppeteer --write-dead
 
 ---
 
+## Deploy to Vercel
+
+`vercel.json` + `api/index.js` expose the exact same Node handler as a Vercel Function, with all routes rewritten to it and `maxDuration: 60` for player resolution. Import the repo in Vercel (or run `npx vercel --prod`) and the deployment works at your `*.vercel.app` URL:
+
+```bash
+curl https://tooniboy-api.vercel.app/health
+curl "https://tooniboy-api.vercel.app/episode/black-torch-1x12?resolve=1"
+```
+
+`PUBLIC_URL` is derived automatically from `x-forwarded-host` / `x-forwarded-proto` (or `VERCEL_URL`), so generated `streamUrl` / `playUrl` / `embedUrl` point to your deployment.
+
+---
+
 ## Configuration
 
 Copy `.env.example` to `.env` (or export variables). All settings are read at startup:
