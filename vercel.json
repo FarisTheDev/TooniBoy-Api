@@ -1,15 +1,13 @@
 {
-  "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": null,
-  "installCommand": "npm install --omit=dev",
-  "buildCommand": "node --version",
+  "rewrites": [
+    { "source": "/(.*)", "destination": "/api/index" }
+  ],
   "functions": {
     "api/index.js": {
+      "memory": 1024,
       "maxDuration": 60,
       "includeFiles": "data/**"
     }
   },
-  "rewrites": [
-    { "source": "/(.*)", "destination": "/api/index.js" }
-  ]
+  "trailingSlash": false
 }
