@@ -53,7 +53,7 @@ var PUBLIC_URL = (process.env.PUBLIC_URL || "").replace(/\/+$/, "");
 var TIMEOUT_MS = envNum("TIMEOUT_MS", 2e4);
 var EMBED_TIMEOUT_MS = envNum("EMBED_TIMEOUT_MS", 12e3);
 var STREAM_TIMEOUT_MS = envNum("STREAM_TIMEOUT_MS", 25e3);
-var RESOLVE_CONCURRENCY = envNum("CONCURRENCY", 4);
+var RESOLVE_CONCURRENCY = envNum("CONCURRENCY", 6);
 var CACHE_TTL_MS = envNum("CACHE_TTL_MS", 3e5);
 var MAX_RETRIES = envNum("MAX_RETRIES", 2);
 var MAX_EMBED_HOPS = envNum("MAX_EMBED_HOPS", 4);
@@ -1246,12 +1246,15 @@ async function resolveEmbed(pageUrl, {
     if (browserMedia) mediaUrls.push(browserMedia);
   }
   const status = mediaUrls.length ? "resolved" : best?.blockedBy ? "blocked" : best?.dead ? "dead" : best?.ok ? "no-media" : "unreachable";
+  const mediaReferer = best?.firstIframe && !looksLikeMedia(best.firstIframe) ? best.firstIframe : pageUrl || referer;
   return {
     ok: best?.ok ?? false,
     status,
     blockedBy: best?.blockedBy ?? null,
     videoUrl: mediaUrls[0] ?? null,
     mediaUrls,
+    referer: mediaReferer,
+    cookie: cookieJar.header(mediaUrls[0] || pageUrl) || "",
     iframeSrc: best?.firstIframe ?? null,
     redirectTarget: mediaUrls[0] ?? best?.firstIframe ?? pageUrl,
     via: browserMedia && !best?.collected.length ? "browser" : candidates.length > 1 && mediaUrls.length ? "rule" : "static",
@@ -1260,6 +1263,165 @@ async function resolveEmbed(pageUrl, {
     httpStatus: best?.httpStatus ?? 0,
     error: best?.ok ? null : best?.textSample || null
   };
+}
+
+// src/stream.js
+var MEDIA_EXT_RE = /\.(?:m3u8|mp4|m4v|webm|mkv|mov|ts|m4s|aac|mp3|vtt|srt)(?:$|[?#])/i;
+var MEDIA_HINT_RE = /\/(?:hls|hls2|stream|segments?|media|video|manifest|playlist)\/|\b(?:manifest|playlist|mimeType=video)\b|\.m3u8/i;
+function isMediaUrl(url = "") {
+  return MEDIA_EXT_RE.test(url) || MEDIA_HINT_RE.test(url);
+}
+function proxyMediaUrl(url, base, referer, cookie) {
+  let out = `${base}/stream?url=${encodeURIComponent(url)}`;
+  if (referer) out += `&referer=${encodeURIComponent(referer)}`;
+  if (cookie) out += `&cookie=${encodeURIComponent(cookie)}`;
+  return out;
+}
+function rewriteM3u8(playlist, mediaUrl, base, referer = "", cookie = "") {
+  const lines = String(playlist).split(/\r?\n/);
+  const rewriteUri = (raw) => {
+    const absolute = absolutizeUrl(raw, mediaUrl);
+    if (!absolute || !/^https?:/i.test(absolute)) return raw;
+    return proxyMediaUrl(absolute, base, referer || absolute, cookie);
+  };
+  return lines.map((line) => {
+    if (line.startsWith("#")) {
+      if (!/URI\s*=/i.test(line)) return line;
+      return line.replace(/URI\s*=\s*"([^"]+)"/gi, (match, uri) => `URI="${rewriteUri(uri)}"`);
+    }
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("data:")) return line;
+    return rewriteUri(trimmed);
+  }).join("\n");
+}
+var RELAY_HEADERS = [
+  "content-type",
+  "content-length",
+  "content-range",
+  "accept-ranges",
+  "etag",
+  "last-modified"
+];
+async function proxyStream(rawUrl, {
+  base = "",
+  referer = "",
+  cookie = "",
+  range = "",
+  inboundCookie = "",
+  allowPrivate = false,
+  timeoutMs = STREAM_TIMEOUT_MS
+} = {}) {
+  let target;
+  try {
+    target = await assertPublicUrl(rawUrl, { allowPrivate });
+  } catch (err) {
+    return { ok: false, status: 400, headers: {}, body: { success: false, error: err.message, status: "invalid-url" } };
+  }
+  if (!isMediaUrl(target.toString())) {
+    return { ok: false, status: 400, headers: {}, body: { success: false, error: "Target does not look like a media resource", status: "invalid-media" } };
+  }
+  const extra = {};
+  if (range) extra.Range = range;
+  const cookieValue = [cookie, inboundCookie].filter(Boolean).join("; ") || void 0;
+  let res = await fetchWithWalls(target.toString(), {
+    referer: referer || void 0,
+    origin: referer ? new URL(referer).origin : void 0,
+    cookie: cookieValue,
+    dest: "video",
+    mode: range ? "cors" : "no-cors",
+    headers: extra,
+    timeoutMs,
+    retries: 1,
+    allowPrivate
+  });
+  if (res.blocked) {
+    const retry = await fetchWithWalls(target.toString(), {
+      referer: `${target.origin}/`,
+      origin: target.origin,
+      dest: "video",
+      extra,
+      timeoutMs,
+      retries: 0,
+      allowPrivate
+    });
+    if (!retry.blocked && retry.ok) res = retry;
+  }
+  if (res.blocked || !res.ok && res.status >= 400) {
+    return {
+      ok: false,
+      status: res.blocked ? 403 : res.status || 502,
+      headers: { "Access-Control-Allow-Origin": "*" },
+      body: {
+        success: false,
+        status: "blocked",
+        blockedBy: res.blocked,
+        upstreamStatus: res.status,
+        error: res.blocked ? `Upstream anti-bot check refused the request (${res.blocked}, HTTP ${res.status}). Pass the real player page as referer or a clearance cookie.` : `Upstream returned HTTP ${res.status}`
+      }
+    };
+  }
+  const headers = { "Access-Control-Allow-Origin": "*" };
+  for (const name of RELAY_HEADERS) {
+    const value = res.headers?.get(name);
+    if (value) headers[name] = value;
+  }
+  headers["Access-Control-Expose-Headers"] = "Content-Length, Content-Range, Accept-Ranges";
+  headers["Cache-Control"] = /\.m3u8(?:$|[?#])/i.test(target.toString()) ? "public, max-age=60" : "public, max-age=3600";
+  const contentType = res.headers?.get("content-type") || "";
+  const isPlaylist = /\.m3u8(?:$|[?#])/i.test(target.toString()) || /mpegurl/i.test(contentType) || res.buffer().subarray(0, 16).toString("utf8").trim().startsWith("#EXTM3U");
+  if (isPlaylist) {
+    headers["Content-Type"] = "application/vnd.apple.mpegurl; charset=utf-8";
+    delete headers["Content-Length"];
+    return {
+      ok: true,
+      status: res.status,
+      headers,
+      body: rewriteM3u8(res.text(), target.toString(), base, referer || `${target.origin}/`, cookie)
+    };
+  }
+  return { ok: true, status: res.status, headers, body: res.buffer() };
+}
+async function probeMediaUrl(rawUrl, {
+  referer = "",
+  cookie = "",
+  timeoutMs = 6e3,
+  allowPrivate = false
+} = {}) {
+  let target;
+  try {
+    target = await assertPublicUrl(rawUrl, { allowPrivate });
+  } catch (err) {
+    return { ok: false, status: 400, blockedBy: null, reason: err.message };
+  }
+  const attempt = (ref, cook) => fetchWithWalls(target.toString(), {
+    referer: ref || void 0,
+    origin: ref ? new URL(ref).origin : void 0,
+    cookie: cook || void 0,
+    dest: "video",
+    mode: "cors",
+    headers: { Range: "bytes=0-1023" },
+    timeoutMs,
+    retries: 0,
+    allowPrivate
+  });
+  let res = await attempt(referer || `${target.origin}/`, cookie);
+  if (res.blocked || !res.ok && res.status >= 400) {
+    const retry = await attempt(`${target.origin}/`, "");
+    if (!retry.blocked && retry.ok) res = retry;
+  }
+  if (res.blocked) return { ok: false, status: 403, blockedBy: res.blocked, reason: "anti-bot wall" };
+  if (!res.ok || ![200, 206, 304].includes(res.status)) {
+    return { ok: false, status: res.status || 502, blockedBy: null, reason: `HTTP ${res.status || 0}` };
+  }
+  const contentType = String(res.headers?.get("content-type") || "").toLowerCase();
+  const head = res.buffer().subarray(0, 128).toString("utf8").trim();
+  if (contentType.includes("text/html") || /^<(?:!doctype|html)/i.test(head) || /cf-chl-|just a moment|challenge-platform/i.test(head)) {
+    return { ok: false, status: 403, blockedBy: "challenge", reason: "HTML challenge page" };
+  }
+  if (/\.m3u8(?:$|[?#])/i.test(target.toString()) && !head.startsWith("#EXTM3U")) {
+    return { ok: false, status: 502, blockedBy: null, reason: "invalid HLS playlist" };
+  }
+  return { ok: true, status: res.status, blockedBy: null, contentType, url: target.toString() };
 }
 
 // src/cache.js
@@ -1813,10 +1975,20 @@ var TooniboyScraper = class {
         timeoutMs,
         allowPrivate: this.allowPrivate(server.originalUrl)
       });
-      return { server, result };
+      const verified = result.status === "resolved" ? await verifyResolvedMedia(result, {
+        episodeUrl: episode.url || `${this.baseUrl}/`,
+        allowPrivate: (url) => this.allowPrivate(url)
+      }) : {
+        status: result.status,
+        blockedBy: result.blockedBy,
+        videoUrl: null,
+        mediaUrls: [],
+        probe: null
+      };
+      return { server, result: { ...result, ...verified } };
     });
     const servers = resolved.map(({ server, result }, index) => {
-      const streamReferer = result.iframeSrc && !looksLikeMedia(result.iframeSrc) ? result.iframeSrc : server.originalUrl;
+      const streamReferer = result.referer && !looksLikeMedia(result.referer) ? result.referer : result.iframeSrc || server.originalUrl;
       const streamUrl = result.videoUrl && apiBase ? `${apiBase}/stream?url=${encodeURIComponent(result.videoUrl)}&referer=${encodeURIComponent(streamReferer)}` : null;
       const playUrl = apiBase ? `${apiBase}/player?url=${encodeURIComponent(server.originalUrl)}` : `/player?url=${encodeURIComponent(server.originalUrl)}`;
       const embedUrl = apiBase ? `${apiBase}/player/embed?url=${encodeURIComponent(server.originalUrl)}` : `/player/embed?url=${encodeURIComponent(server.originalUrl)}`;
@@ -1839,6 +2011,7 @@ var TooniboyScraper = class {
         embedUrl,
         status: result.status,
         blockedBy: result.blockedBy,
+        probe: result.probe,
         via: result.via,
         type: server.type || "embed",
         playback: working ? "stream" : embeddable ? "iframe" : "download",
@@ -1863,126 +2036,48 @@ var TooniboyScraper = class {
     };
   }
 };
+async function verifyResolvedMedia(result, { episodeUrl, allowPrivate }) {
+  const candidates = (result.mediaUrls || []).filter(Boolean).slice(0, 2);
+  if (!candidates.length) {
+    return { status: "unreachable", blockedBy: result.blockedBy || null, videoUrl: null, mediaUrls: [], probe: null };
+  }
+  const referer = result.referer || result.iframeSrc || episodeUrl;
+  const probes = await Promise.all(candidates.map((url) => probeMediaUrl(url, {
+    referer,
+    cookie: result.cookie || "",
+    allowPrivate: allowPrivate(url),
+    timeoutMs: 4e3
+  }).catch((err) => ({ ok: false, status: 0, blockedBy: null, reason: err?.message || "probe failed" }))));
+  const okIndex = probes.findIndex((p) => p.ok);
+  if (okIndex >= 0) {
+    return {
+      status: "resolved",
+      blockedBy: null,
+      videoUrl: candidates[okIndex],
+      mediaUrls: [candidates[okIndex]],
+      probe: { ...probes[okIndex], checked: candidates.length }
+    };
+  }
+  const blocked = probes.find((p) => p.blockedBy);
+  const notFound = probes.find((p) => p.status === 404 || p.status === 410);
+  const status = blocked ? "blocked" : notFound ? "dead" : "unreachable";
+  return {
+    status,
+    blockedBy: blocked?.blockedBy || result.blockedBy || null,
+    videoUrl: null,
+    mediaUrls: [],
+    probe: {
+      ok: false,
+      status: probes[0]?.status || 0,
+      blockedBy: blocked?.blockedBy || null,
+      reason: probes[0]?.reason || "probe failed",
+      checked: candidates.length
+    }
+  };
+}
 function detectedLanguagesFallback(language) {
   if (!language) return [];
   return String(language).split(/[\s,–—-]+/).filter(Boolean);
-}
-
-// src/stream.js
-var MEDIA_EXT_RE = /\.(?:m3u8|mp4|m4v|webm|mkv|mov|ts|m4s|aac|mp3|vtt|srt)(?:$|[?#])/i;
-var MEDIA_HINT_RE = /\/(?:hls|hls2|stream|segments?|media|video|manifest|playlist)\/|\b(?:manifest|playlist|mimeType=video)\b|\.m3u8/i;
-function isMediaUrl(url = "") {
-  return MEDIA_EXT_RE.test(url) || MEDIA_HINT_RE.test(url);
-}
-function proxyMediaUrl(url, base, referer, cookie) {
-  let out = `${base}/stream?url=${encodeURIComponent(url)}`;
-  if (referer) out += `&referer=${encodeURIComponent(referer)}`;
-  if (cookie) out += `&cookie=${encodeURIComponent(cookie)}`;
-  return out;
-}
-function rewriteM3u8(playlist, mediaUrl, base, referer = "", cookie = "") {
-  const lines = String(playlist).split(/\r?\n/);
-  const rewriteUri = (raw) => {
-    const absolute = absolutizeUrl(raw, mediaUrl);
-    if (!absolute || !/^https?:/i.test(absolute)) return raw;
-    return proxyMediaUrl(absolute, base, referer || absolute, cookie);
-  };
-  return lines.map((line) => {
-    if (line.startsWith("#")) {
-      if (!/URI\s*=/i.test(line)) return line;
-      return line.replace(/URI\s*=\s*"([^"]+)"/gi, (match, uri) => `URI="${rewriteUri(uri)}"`);
-    }
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("data:")) return line;
-    return rewriteUri(trimmed);
-  }).join("\n");
-}
-var RELAY_HEADERS = [
-  "content-type",
-  "content-length",
-  "content-range",
-  "accept-ranges",
-  "etag",
-  "last-modified"
-];
-async function proxyStream(rawUrl, {
-  base = "",
-  referer = "",
-  cookie = "",
-  range = "",
-  inboundCookie = "",
-  allowPrivate = false,
-  timeoutMs = STREAM_TIMEOUT_MS
-} = {}) {
-  let target;
-  try {
-    target = await assertPublicUrl(rawUrl, { allowPrivate });
-  } catch (err) {
-    return { ok: false, status: 400, headers: {}, body: { success: false, error: err.message, status: "invalid-url" } };
-  }
-  if (!isMediaUrl(target.toString())) {
-    return { ok: false, status: 400, headers: {}, body: { success: false, error: "Target does not look like a media resource", status: "invalid-media" } };
-  }
-  const extra = {};
-  if (range) extra.Range = range;
-  const cookieValue = [cookie, inboundCookie].filter(Boolean).join("; ") || void 0;
-  let res = await fetchWithWalls(target.toString(), {
-    referer: referer || void 0,
-    origin: referer ? new URL(referer).origin : void 0,
-    cookie: cookieValue,
-    dest: "video",
-    mode: range ? "cors" : "no-cors",
-    extra,
-    timeoutMs,
-    retries: 1,
-    allowPrivate
-  });
-  if (res.blocked) {
-    const retry = await fetchWithWalls(target.toString(), {
-      referer: `${target.origin}/`,
-      origin: target.origin,
-      dest: "video",
-      extra,
-      timeoutMs,
-      retries: 0,
-      allowPrivate
-    });
-    if (!retry.blocked && retry.ok) res = retry;
-  }
-  if (res.blocked || !res.ok && res.status >= 400) {
-    return {
-      ok: false,
-      status: res.blocked ? 403 : res.status || 502,
-      headers: { "Access-Control-Allow-Origin": "*" },
-      body: {
-        success: false,
-        status: "blocked",
-        blockedBy: res.blocked,
-        upstreamStatus: res.status,
-        error: res.blocked ? `Upstream anti-bot check refused the request (${res.blocked}, HTTP ${res.status}). Pass the real player page as referer or a clearance cookie.` : `Upstream returned HTTP ${res.status}`
-      }
-    };
-  }
-  const headers = { "Access-Control-Allow-Origin": "*" };
-  for (const name of RELAY_HEADERS) {
-    const value = res.headers?.get(name);
-    if (value) headers[name] = value;
-  }
-  headers["Access-Control-Expose-Headers"] = "Content-Length, Content-Range, Accept-Ranges";
-  headers["Cache-Control"] = /\.m3u8(?:$|[?#])/i.test(target.toString()) ? "public, max-age=60" : "public, max-age=3600";
-  const contentType = res.headers?.get("content-type") || "";
-  const isPlaylist = /\.m3u8(?:$|[?#])/i.test(target.toString()) || /mpegurl/i.test(contentType) || res.buffer().subarray(0, 16).toString("utf8").trim().startsWith("#EXTM3U");
-  if (isPlaylist) {
-    headers["Content-Type"] = "application/vnd.apple.mpegurl; charset=utf-8";
-    delete headers["Content-Length"];
-    return {
-      ok: true,
-      status: res.status,
-      headers,
-      body: rewriteM3u8(res.text(), target.toString(), base, referer || `${target.origin}/`, cookie)
-    };
-  }
-  return { ok: true, status: res.status, headers, body: res.buffer() };
 }
 
 // src/player.js
@@ -2191,11 +2286,11 @@ var html = (res, body, status = 200) => {
   });
   res.end(body);
 };
-var ok = (res, data, stats) => json(res, {
+var ok = (res, data, stats, extraHeaders = {}) => json(res, {
   success: true,
   data,
   ...stats ? { stats } : {}
-});
+}, 200, extraHeaders);
 var fail = (res, status, error, extra = {}) => json(res, { success: false, error, ...extra }, status);
 function requestBase(req) {
   if (PUBLIC_URL) return PUBLIC_URL;
@@ -2308,7 +2403,7 @@ async function handleRequest(req, res) {
     if (m) {
       const resolve = param(url, "resolve", "1") !== "0";
       const data = await scraper.getEpisode(m[1], { resolve, apiBase });
-      ok(res, data, data.stats);
+      ok(res, data, data.stats, { "Cache-Control": "no-store" });
       return;
     }
     if (path === "/catalog") {
@@ -2343,7 +2438,7 @@ async function handleRequest(req, res) {
           streamUrl: result.videoUrl ? `${apiBase}/stream?url=${encodeURIComponent(result.videoUrl)}&referer=${encodeURIComponent(result.iframeSrc || target)}` : null,
           playUrl: `${apiBase}/player?url=${encodeURIComponent(target)}`,
           embedUrl: `${apiBase}/player/embed?url=${encodeURIComponent(target)}`
-        });
+        }, void 0, { "Cache-Control": "no-store" });
       } else {
         res.writeHead(302, { Location: result.redirectTarget, "Access-Control-Allow-Origin": "*" });
         res.end();

@@ -13,6 +13,7 @@ import {
 } from './config.js';
 import { CookieJar, fetchSitePage } from './http.js';
 import { looksLikeMedia, resolveEmbed } from './embed.js';
+import { probeMediaUrl } from './stream.js';
 import { TtlCache } from './cache.js';
 import {
   parseEpisode, parseEpisodes, parseHome, parseListing, parseSearch, parseSeries,
@@ -191,12 +192,23 @@ export class TooniboyScraper {
         timeoutMs,
         allowPrivate: this.allowPrivate(server.originalUrl),
       });
-      return { server, result };
+      // Never advertise a URL as "working" without a live Range pre-flight
+      // check: dead download hosts and bot-walled CDNs must not appear ready.
+      const verified = result.status === 'resolved'
+        ? await verifyResolvedMedia(result, {
+          episodeUrl: episode.url || `${this.baseUrl}/`,
+          allowPrivate: url => this.allowPrivate(url),
+        })
+        : {
+          status: result.status, blockedBy: result.blockedBy,
+          videoUrl: null, mediaUrls: [], probe: null,
+        };
+      return { server, result: { ...result, ...verified } };
     });
 
     const servers = resolved.map(({ server, result }, index) => {
-      const streamReferer = (result.iframeSrc && !looksLikeMedia(result.iframeSrc))
-        ? result.iframeSrc : server.originalUrl;
+      const streamReferer = (result.referer && !looksLikeMedia(result.referer))
+        ? result.referer : result.iframeSrc || server.originalUrl;
       const streamUrl = result.videoUrl && apiBase
         ? `${apiBase}/stream?url=${encodeURIComponent(result.videoUrl)}&referer=${encodeURIComponent(streamReferer)}`
         : null;
@@ -225,6 +237,7 @@ export class TooniboyScraper {
         embedUrl,
         status: result.status,
         blockedBy: result.blockedBy,
+        probe: result.probe,
         via: result.via,
         type: server.type || 'embed',
         playback: working ? 'stream' : embeddable ? 'iframe' : 'download',
@@ -248,6 +261,52 @@ export class TooniboyScraper {
       },
     };
   }
+}
+
+/**
+ * Verify resolved media URLs with a tiny Range request before publishing them
+ * as playable. Returns the first URL that actually serves media, or a precise
+ * downgraded status (blocked / dead / unreachable) when all candidates fail.
+ */
+async function verifyResolvedMedia(result, { episodeUrl, allowPrivate }) {
+  const candidates = (result.mediaUrls || []).filter(Boolean).slice(0, 2);
+  if (!candidates.length) {
+    return { status: 'unreachable', blockedBy: result.blockedBy || null, videoUrl: null, mediaUrls: [], probe: null };
+  }
+  const referer = result.referer || result.iframeSrc || episodeUrl;
+  const probes = await Promise.all(candidates.map(url => probeMediaUrl(url, {
+    referer,
+    cookie: result.cookie || '',
+    allowPrivate: allowPrivate(url),
+    timeoutMs: 4000,
+  }).catch(err => ({ ok: false, status: 0, blockedBy: null, reason: err?.message || 'probe failed' }))));
+
+  const okIndex = probes.findIndex(p => p.ok);
+  if (okIndex >= 0) {
+    return {
+      status: 'resolved',
+      blockedBy: null,
+      videoUrl: candidates[okIndex],
+      mediaUrls: [candidates[okIndex]],
+      probe: { ...probes[okIndex], checked: candidates.length },
+    };
+  }
+  const blocked = probes.find(p => p.blockedBy);
+  const notFound = probes.find(p => p.status === 404 || p.status === 410);
+  const status = blocked ? 'blocked' : notFound ? 'dead' : 'unreachable';
+  return {
+    status,
+    blockedBy: blocked?.blockedBy || result.blockedBy || null,
+    videoUrl: null,
+    mediaUrls: [],
+    probe: {
+      ok: false,
+      status: probes[0]?.status || 0,
+      blockedBy: blocked?.blockedBy || null,
+      reason: probes[0]?.reason || 'probe failed',
+      checked: candidates.length,
+    },
+  };
 }
 
 function detectedLanguagesFallback(language) {

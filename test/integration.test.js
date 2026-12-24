@@ -42,6 +42,26 @@ test.before(async () => {
       res.end(`#EXTM3U\n${base}/media/seg1.ts\n`);
       return;
     }
+    if (path === '/embed/dead-video') {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end(`<html><body><iframe src="${base}/media/dead.m3u8"></iframe></body></html>`);
+      return;
+    }
+    if (path === '/embed/walled') {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end(`<html><body><iframe src="${base}/media/walled.m3u8"></iframe></body></html>`);
+      return;
+    }
+    if (path === '/media/dead.m3u8') {
+      res.writeHead(404, { 'Content-Type': 'text/html' });
+      res.end('<h1>404 Not Found</h1>');
+      return;
+    }
+    if (path === '/media/walled.m3u8') {
+      res.writeHead(403, { 'Content-Type': 'text/html', Server: 'cloudflare' });
+      res.end('<title>Just a moment...</title>cf-chl-opt');
+      return;
+    }
     if (path === '/media/seg1.ts') {
       res.writeHead(200, { 'Content-Type': 'video/mp2t' });
       res.end(Buffer.from([0x47, 0x40, 0x11, 0x10]));
@@ -160,4 +180,48 @@ test('scraper client parses download-only fallback when no iframes exist', async
   assert.equal(ep.servers[0].originalUrl, `${base}/dl/ruby`);
   assert.equal(ep.servers[0].status, 'resolved');
   assert.equal(ep.servers[0].working, true);
+});
+
+test('episode endpoints send no-store so stale resolved flags are never cached', async () => {
+  const ep = await get('/episode/black-torch-1x12?resolve=1');
+  assert.equal(ep.status, 200);
+  assert.match(ep.headers.get('cache-control'), /no-store/);
+  const embed = await get(`/embed?url=${encodeURIComponent(`${base}/embed/ruby`)}&json=1`);
+  assert.equal(embed.status, 200);
+  assert.match(embed.headers.get('cache-control'), /no-store/);
+});
+
+test('dead and bot-walled media are downgraded by pre-flight probe, never marked working', async () => {
+  const client = new TooniboyScraper({ baseUrl: base });
+  const parsed = {
+    url: `${base}/episode/x-1x1/`,
+    servers: [
+      { number: 1, name: 'filesforever', url: `${base}/embed/dead-video`, type: 'embed' },
+      { number: 2, name: 'cloudflare-cdn', url: `${base}/embed/walled`, type: 'embed' },
+      { number: 3, name: 'working', url: `${base}/embed/ruby`, type: 'embed' },
+    ],
+    downloads: [],
+  };
+  const ep = await client.resolveEpisodeData(parsed, { apiBase });
+  const byName = Object.fromEntries(ep.servers.map(s => [s.name, s]));
+
+  assert.equal(byName.filesforever.status, 'dead');
+  assert.equal(byName.filesforever.working, false);
+  assert.equal(byName.filesforever.streamUrl, null);
+  assert.equal(byName.filesforever.probe.ok, false);
+
+  assert.equal(byName['cloudflare-cdn'].status, 'blocked');
+  assert.equal(byName['cloudflare-cdn'].working, false);
+  assert.equal(byName['cloudflare-cdn'].streamUrl, null);
+  assert.ok(byName['cloudflare-cdn'].blockedBy);
+
+  assert.equal(byName.working.status, 'resolved');
+  assert.equal(byName.working.working, true);
+  assert.equal(byName.working.probe.ok, true);
+  assert.match(byName.working.streamUrl, /\/stream\?url=/);
+
+  assert.equal(ep.servers[0].name, 'working');
+  assert.equal(ep.stats.resolved, 1);
+  assert.equal(ep.stats.dead, 1);
+  assert.equal(ep.stats.blocked, 1);
 });
