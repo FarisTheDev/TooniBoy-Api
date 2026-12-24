@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
-import handler from '../api/index.js';
+import { createRequire } from 'node:module';
 
+const require = createRequire(import.meta.url);
+const handler = require('../api/index.js');
 const vercel = JSON.parse(readFileSync(new URL('../vercel.json', import.meta.url), 'utf8'));
 
 function invoke({ url, method = 'GET', headers = {} }) {
@@ -35,17 +37,18 @@ const vercelHeaders = {
   'x-forwarded-proto': 'https',
 };
 
-test('vercel.json routes every path to the Node serverless function without a static build', () => {
+test('vercel.json routes every path to the self-contained CJS function without a static build', () => {
   assert.ok(vercel.rewrites.some(r => r.source === '/(.*)' && r.destination === '/api/index'));
   assert.ok(Number(vercel.functions?.['api/index.js']?.maxDuration) >= 60);
-  // No framework / buildCommand / outputDirectory: Vercel must not run a static
-  // build that looks for a missing `public` directory.
   assert.equal(vercel.framework, undefined);
   assert.equal(vercel.buildCommand, undefined);
   assert.equal(vercel.outputDirectory, undefined);
+  assert.equal(typeof handler, 'function');
+  assert.equal(handler.default, handler);
 });
 
-test('Vercel handler serves /health without starting an HTTP listener', async () => {
+test('Vercel CJS handler serves /health as both module.exports and default', async () => {
+  assert.equal(typeof handler.default, 'function');
   const res = await invoke({ url: '/', headers: vercelHeaders });
   assert.equal(res.status, 200);
   assert.equal(res.headers['access-control-allow-origin'], '*');
@@ -53,6 +56,19 @@ test('Vercel handler serves /health without starting an HTTP listener', async ()
   assert.equal(body.success, true);
   assert.equal(body.data.status, 'ok');
   assert.equal(body.data.baseUrl, 'https://tooniboy.xyz');
+});
+
+test('Vercel handler tolerates /api prefix, __path and x-matched-path URL shapes', async () => {
+  for (const req of [
+    { url: '/api/health', headers: vercelHeaders },
+    { url: '/api/index.js?__path=%2Fhealth', headers: vercelHeaders },
+    { url: '/api/index.js', headers: { ...vercelHeaders, 'x-matched-path': '/health' } },
+    { url: '/api/index.js', headers: { ...vercelHeaders, 'x-matched-path': '/api/index.js' } },
+  ]) {
+    const res = await invoke(req);
+    assert.equal(res.status, 200, `failed for ${req.url} / ${req.headers['x-matched-path']}`);
+    assert.equal(JSON.parse(res.body).data.status, 'ok');
+  }
 });
 
 test('Vercel handler builds https URLs from the deployment host', async () => {

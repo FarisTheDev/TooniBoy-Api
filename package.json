@@ -13,7 +13,11 @@
     "cli": "node src/cli.js",
     "test": "node --test test/*.test.js",
     "verify:players": "node scripts/verify-players.mjs",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "build:vercel": "node scripts/build-vercel.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.0"
   },
   "keywords": ["anime", "scraper", "tooniboy", "hls", "player"],
   "license": "MIT"

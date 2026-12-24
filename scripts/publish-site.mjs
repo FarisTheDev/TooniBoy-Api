@@ -22,5 +22,7 @@ await cp(source, target, { recursive: true, force: true });
 for (const entry of ['api', 'src', 'package.json', 'vercel.json']) {
   await cp(resolve(root, entry), resolve(target, entry), { recursive: true, force: true });
 }
+// Preserve the dead-host store alongside the snapshot data (bundle's data/ exists already).
+await cp(resolve(root, 'data/dead-hosts.json'), resolve(target, 'data/dead-hosts.json'), { force: true });
 await writeFile(resolve(target, '.nojekyll'), '');
 console.log(`Prepared ${target} (static console + API runtime)`);

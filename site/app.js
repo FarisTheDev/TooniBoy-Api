@@ -174,6 +174,12 @@ async function sendRequest(path = $('customPath').value.trim()) {
 }
 
 async function main() {
+  // When the console is served from the API deployment itself (e.g. Vercel),
+  // pre-fill the live API tester with the current origin.
+  if (!$('apiBase').value && /^https?:/i.test(location.protocol)
+      && !/github\.io$/i.test(location.hostname)) {
+    $('apiBase').value = location.origin;
+  }
   $('testBtn').onclick = () => sendRequest();
   $('customPath').addEventListener('keydown', e => { if (e.key === 'Enter') sendRequest(); });
   $('quickRoutes').querySelectorAll('[data-route]').forEach(btn => {

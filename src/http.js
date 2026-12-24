@@ -34,14 +34,16 @@ const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504, 520, 521, 5
 
 let undiciFetch = null;
 let proxyAgent = null;
-if (HTTP_PROXY) {
-  try {
-    const undici = await import('undici');
-    undiciFetch = undici.fetch;
-    proxyAgent = new undici.ProxyAgent(HTTP_PROXY);
-  } catch {
+let proxyInit = null;
+function ensureProxy() {
+  if (!HTTP_PROXY || proxyInit) return proxyInit;
+  proxyInit = import('undici').then(({ fetch: fetchFn, ProxyAgent }) => {
+    undiciFetch = fetchFn;
+    proxyAgent = new ProxyAgent(HTTP_PROXY);
+  }).catch(() => {
     console.warn('[http] HTTP_PROXY set but "undici" is not installed; ignoring proxy. Run: npm i undici');
-  }
+  });
+  return proxyInit;
 }
 
 export function pickUserAgent(seed = 0) {
@@ -256,6 +258,7 @@ export async function fetchWithWalls(url, {
       });
 
       try {
+        await ensureProxy();
         const options = {
           method: 'GET',
           headers: requestHeaders,
