@@ -7,6 +7,8 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const handler = require('../api/index.js');
 const vercel = JSON.parse(readFileSync(new URL('../vercel.json', import.meta.url), 'utf8'));
+const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+const apiPkg = JSON.parse(readFileSync(new URL('../api/package.json', import.meta.url), 'utf8'));
 
 function invoke({ url, method = 'GET', headers = {} }) {
   return new Promise((resolve, reject) => {
@@ -40,9 +42,12 @@ const vercelHeaders = {
 test('vercel.json routes every path to the self-contained CJS function without a static build', () => {
   assert.ok(vercel.rewrites.some(r => r.source === '/(.*)' && r.destination === '/api/index'));
   assert.ok(Number(vercel.functions?.['api/index.js']?.maxDuration) >= 60);
-  assert.equal(vercel.framework, undefined);
+  assert.equal(vercel.framework, null);
   assert.equal(vercel.buildCommand, undefined);
   assert.equal(vercel.outputDirectory, undefined);
+  assert.equal(pkg.main, 'api/index.js');
+  assert.equal(apiPkg.type, 'commonjs');
+  assert.doesNotMatch(pkg.scripts.start, /src\/server\.js/);
   assert.equal(typeof handler, 'function');
   assert.equal(handler.default, handler);
 });

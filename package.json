@@ -4,11 +4,12 @@
   "description": "Hardened anime scraper and universal player API for tooniboy.xyz",
   "type": "module",
   "private": true,
+  "main": "api/index.js",
   "engines": {
     "node": "22.x"
   },
   "scripts": {
-    "start": "node src/server.js",
+    "start": "node scripts/start.mjs",
     "dev": "node --watch src/server.js",
     "cli": "node src/cli.js",
     "test": "node --test test/*.test.js",

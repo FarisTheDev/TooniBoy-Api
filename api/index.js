@@ -158,8 +158,9 @@ var undiciFetch = null;
 var proxyAgent = null;
 var proxyInit = null;
 function ensureProxy() {
-  if (!HTTP_PROXY || proxyInit) return proxyInit;
-  proxyInit = import("undici").then(({ fetch: fetchFn, ProxyAgent }) => {
+  if (!HTTP_PROXY || process.env.VERCEL || proxyInit) return proxyInit;
+  const spec = "undici";
+  proxyInit = import(spec).then(({ fetch: fetchFn, ProxyAgent }) => {
     undiciFetch = fetchFn;
     proxyAgent = new ProxyAgent(HTTP_PROXY);
   }).catch(() => {
