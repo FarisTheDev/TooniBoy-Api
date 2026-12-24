@@ -97,12 +97,15 @@ Copy `.env.example` to `.env` (or export variables). All settings are read at st
 | `HOST` / `PORT` | `0.0.0.0` / `3000` | Bind address |
 | `PUBLIC_URL` | auto from request | Origin used in generated `streamUrl`/`playUrl`/`embedUrl` |
 | `TIMEOUT_MS` / `EMBED_TIMEOUT_MS` | `20000` / `12000` | Page / player resolution timeouts |
-| `CONCURRENCY` | `4` | Parallel player resolutions per episode |
+| `CONCURRENCY` | `6` | Parallel player resolutions per episode |
 | `CACHE_TTL_MS` | `300000` | HTML cache TTL |
 | `HTTP_PROXY` / `HTTPS_PROXY` | — | Outbound proxy (install `undici`) |
 | `FLARESOLVERR_URL` | — | Self-hosted FlareSolverr endpoint for JS challenges |
-| `BROWSER_FALLBACK` | `0` | Playwright Chromium fallback for JS-only players (`npm i -D playwright && npx playwright install chromium`) |
-| `PLAYWRIGHT_CHROME_PATH` | — | Custom Chromium binary |
+| `BROWSER_FALLBACK` | `0` | Browser fallback for JS-only players; tries **Playwright then Puppeteer** (`npm i -D playwright` or `puppeteer`) |
+| `BROWSER_HEADLESS` | `1` | Set `0` for headed Chrome via Xvfb/VNC (better against Cloudflare) |
+| `BROWSER_PROFILE_DIR` | — | Persistent Chromium profile dir so `cf_clearance` survives across requests |
+| `BROWSER_USER_AGENT` | Chrome UA | UA used by the browser and propagated with solved cookies |
+| `PLAYWRIGHT_CHROME_PATH` / `PUPPETEER_EXECUTABLE_PATH` | — | Custom Chromium binary (also accepted as `BROWSER_PATH`) |
 | `PLAYER_RULES_JSON` | — | Extra download → player URL conversion rules |
 | `USER_AGENTS` | 4 Chrome UAs | Comma-separated UA rotation pool |
 
@@ -113,7 +116,9 @@ Copy `.env.example` to `.env` (or export variables). All settings are read at st
 See [API.md](API.md) for the full reference. In short:
 
 - **Catalogue:** `/home`, `/search?q=`, `/series/:slug`, `/series/:slug/season/:n`, `/episode/:slug`, `/catalog`, `/category/:path`, `/letter/:letter`, `/movies`
-- **Playback:** `/embed?url=`, `/stream?url=&referer=&cookie=`, `/player?slug=`, `/player?url=`, `/player/embed?url=`, `/proxy?url=`
+- **Playback:** `/embed?url=&referer=&cookie=`, `/stream?url=&referer=&cookie=`, `/player?slug=&cookie=`, `/player?url=`, `/player/embed?url=`, `/proxy?url=`
+
+`cookie=` accepts a browser-session `cf_clearance` (or other clearance cookies) for hosts that challenge serverless IPs; it is propagated to the embed walk, pre-flight probe and generated `streamUrl`. **VPS/local use only** — query-string cookies appear in proxy logs, and Cloudflare binds `cf_clearance` to the IP/UA that solved the challenge, so a cookie obtained on your PC will not work from Vercel.
 
 `/stream`, `/embed`, `/player` and `/player/embed` enforce an SSRF guard: only public http(s) targets are fetched, redirects are validated hop-by-hop, and private/loopback/link-local/metadata addresses are rejected.
 

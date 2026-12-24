@@ -134,11 +134,11 @@ export class TooniboyScraper {
     return parseEpisodes(html, this.baseUrl).map(episode => ({ ...episode, seasonNumber: Number(season) }));
   }
 
-  async getEpisode(slug, { resolve = false, timeoutMs = EMBED_TIMEOUT_MS, apiBase = '' } = {}) {
+  async getEpisode(slug, { resolve = false, timeoutMs = EMBED_TIMEOUT_MS, apiBase = '', cookie = '' } = {}) {
     const { html, url } = await this.getHtml(`/episode/${encodeSlug(slug)}/`);
     const parsed = parseEpisode(html, this.baseUrl, slug);
     if (!resolve) return { url, ...parsed };
-    return this.resolveEpisodeData({ url, ...parsed }, { timeoutMs, apiBase });
+    return this.resolveEpisodeData({ url, ...parsed }, { timeoutMs, apiBase, cookie });
   }
 
   async getCatalog(page = 1) {
@@ -167,10 +167,11 @@ export class TooniboyScraper {
     return { page, ...parseListing(html, this.baseUrl) };
   }
 
-  async resolveLink(url, { referer = null, timeoutMs = EMBED_TIMEOUT_MS } = {}) {
+  async resolveLink(url, { referer = null, cookie = '', timeoutMs = EMBED_TIMEOUT_MS } = {}) {
     await this.loadDeadHosts();
     return resolveEmbed(url, {
       referer: referer || `${this.baseUrl}/`,
+      cookie,
       timeoutMs,
       allowPrivate: this.allowPrivate(url),
     });
@@ -180,7 +181,7 @@ export class TooniboyScraper {
    * Resolve every iframe server and download mirror of an episode, rank them
    * by likelihood of actual playback, and attach playable URLs for every row.
    */
-  async resolveEpisodeData(episode, { timeoutMs = EMBED_TIMEOUT_MS, apiBase = '' } = {}) {
+  async resolveEpisodeData(episode, { timeoutMs = EMBED_TIMEOUT_MS, apiBase = '', cookie = '' } = {}) {
     await this.loadDeadHosts();
     const raw = [
       ...(episode.servers || []).map(server => ({ ...server, originalUrl: server.originalUrl || server.url })),
@@ -196,6 +197,7 @@ export class TooniboyScraper {
     const resolved = await mapWithConcurrency(unique, this.concurrency, async server => {
       const result = await resolveEmbed(server.originalUrl, {
         referer: episode.url || `${this.baseUrl}/`,
+        cookie,
         timeoutMs,
         allowPrivate: this.allowPrivate(server.originalUrl),
       });
@@ -204,6 +206,7 @@ export class TooniboyScraper {
       const verified = result.status === 'resolved'
         ? await verifyResolvedMedia(result, {
           episodeUrl: episode.url || `${this.baseUrl}/`,
+          cookie: result.cookie || cookie,
           allowPrivate: url => this.allowPrivate(url),
         })
         : {
@@ -217,7 +220,9 @@ export class TooniboyScraper {
       const streamReferer = (result.referer && !looksLikeMedia(result.referer))
         ? result.referer : result.iframeSrc || server.originalUrl;
       const streamUrl = result.videoUrl && apiBase
-        ? `${apiBase}/stream?url=${encodeURIComponent(result.videoUrl)}&referer=${encodeURIComponent(streamReferer)}`
+        ? `${apiBase}/stream?url=${encodeURIComponent(result.videoUrl)}`
+          + `&referer=${encodeURIComponent(streamReferer)}`
+          + (result.cookie ? `&cookie=${encodeURIComponent(result.cookie)}` : '')
         : null;
       const playUrl = apiBase
         ? `${apiBase}/player?url=${encodeURIComponent(server.originalUrl)}`
@@ -275,7 +280,7 @@ export class TooniboyScraper {
  * as playable. Returns the first URL that actually serves media, or a precise
  * downgraded status (blocked / dead / unreachable) when all candidates fail.
  */
-async function verifyResolvedMedia(result, { episodeUrl, allowPrivate }) {
+async function verifyResolvedMedia(result, { episodeUrl, cookie = '', allowPrivate }) {
   const candidates = (result.mediaUrls || []).filter(Boolean).slice(0, 2);
   if (!candidates.length) {
     return { status: 'unreachable', blockedBy: result.blockedBy || null, videoUrl: null, mediaUrls: [], probe: null };
@@ -283,7 +288,7 @@ async function verifyResolvedMedia(result, { episodeUrl, allowPrivate }) {
   const referer = result.referer || result.iframeSrc || episodeUrl;
   const probes = await Promise.all(candidates.map(url => probeMediaUrl(url, {
     referer,
-    cookie: result.cookie || '',
+    cookie: cookie || result.cookie || '',
     allowPrivate: allowPrivate(url),
     timeoutMs: 4000,
   }).catch(err => ({ ok: false, status: 0, blockedBy: null, reason: err?.message || 'probe failed' }))));

@@ -34,8 +34,8 @@ __export(vercel_entry_exports, {
 module.exports = __toCommonJS(vercel_entry_exports);
 
 // src/server.js
-var import_promises3 = require("node:fs/promises");
-var import_node_path2 = require("node:path");
+var import_promises4 = require("node:fs/promises");
+var import_node_path3 = require("node:path");
 
 // src/config.js
 var envNum = (name, fallback) => {
@@ -61,7 +61,9 @@ var HTTP_PROXY = process.env.HTTPS_PROXY || process.env.https_proxy || process.e
 var FLARESOLVERR_URL = (process.env.FLARESOLVERR_URL || "").replace(/\/+$/, "");
 var FLARESOLVERR_TIMEOUT_MS = envNum("FLARESOLVERR_TIMEOUT_MS", 45e3);
 var BROWSER_FALLBACK = envBool("BROWSER_FALLBACK", false);
-var BROWSER_PATH = process.env.PLAYWRIGHT_CHROME_PATH || "";
+var BROWSER_PATH = process.env.PLAYWRIGHT_CHROME_PATH || process.env.PUPPETEER_EXECUTABLE_PATH || "";
+var BROWSER_HEADLESS = envBool("BROWSER_HEADLESS", true);
+var BROWSER_PROFILE_DIR = process.env.BROWSER_PROFILE_DIR || "";
 var DEFAULT_USER_AGENTS = [
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
@@ -69,6 +71,7 @@ var DEFAULT_USER_AGENTS = [
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 ];
 var USER_AGENTS = process.env.USER_AGENTS ? process.env.USER_AGENTS.split(",").map((s) => s.trim()).filter(Boolean) : DEFAULT_USER_AGENTS;
+var BROWSER_USER_AGENT = process.env.BROWSER_USER_AGENT || USER_AGENTS[0];
 var IFRAME_DENY_RE = /(?:facebook\.com\/plugins|platform\.twitter|recaptcha|google\.com\/(?:maps|recaptcha)|gravatar|disqus|doubleclick|googletagmanager|addthis|sharethis|youtube\.com\/embed\/about:blank)/i;
 var DOWNLOAD_HOST_RE = /(?:filesforever|filesunny|vidmoly(?:\.me)?\/dl|openx\.xyz|blakiteapi|doodstream|dood\.li|streamtape|mixdrop)/i;
 var KNOWN_DEPRIORITIZED_HOSTS = Object.freeze([
@@ -133,9 +136,9 @@ try {
 }
 
 // src/scraper.js
-var import_promises2 = require("node:fs/promises");
+var import_promises3 = require("node:fs/promises");
 var import_node_url = require("node:url");
-var import_node_path = require("node:path");
+var import_node_path2 = require("node:path");
 
 // src/http.js
 var import_promises = require("node:dns/promises");
@@ -300,7 +303,7 @@ async function assertPublicUrl(raw, { allowPrivate = false } = {}) {
   }
   return url;
 }
-var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+var sleep = (ms) => new Promise((resolve2) => setTimeout(resolve2, ms));
 function readSetCookies(headers) {
   if (typeof headers.getSetCookie === "function") return headers.getSetCookie();
   const single = headers.get("set-cookie");
@@ -496,6 +499,131 @@ function fetchSitePage(pathOrUrl, { cookieJar, referer, timeoutMs = TIMEOUT_MS }
     timeoutMs,
     allowPrivate
   });
+}
+
+// src/browser.js
+var import_promises2 = require("node:fs/promises");
+var import_node_path = require("node:path");
+var BROWSER_MEDIA_RE = /\.(?:mp4|m3u8|mkv|webm|mov|m4v)(?:$|[?#])|\/(?:hls|stream|manifest|playlist)\/[^?#]*\.(?:ts|m4s|aac)(?:$|[?#])/i;
+var CHROME_ARGS = [
+  "--no-sandbox",
+  "--disable-setuid-sandbox",
+  "--disable-dev-shm-usage",
+  "--disable-blink-features=AutomationControlled"
+];
+var PLAY_SELECTORS = [".play-btn", "[class*=play]", "button", "video"];
+function cookiesToHeader(cookies = []) {
+  return cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+}
+async function solveWithPlaywright(targetUrl, { referer, timeoutMs, profileDir }) {
+  let playwright;
+  try {
+    ({ chromium: playwright } = await import("playwright"));
+  } catch {
+    return null;
+  }
+  const options = {
+    headless: BROWSER_HEADLESS,
+    executablePath: BROWSER_PATH || void 0,
+    userAgent: BROWSER_USER_AGENT,
+    args: CHROME_ARGS,
+    extraHTTPHeaders: referer ? { Referer: referer } : {}
+  };
+  let context;
+  try {
+    if (profileDir) await (0, import_promises2.mkdir)(profileDir, { recursive: true });
+    context = profileDir ? await playwright.launchPersistentContext(profileDir, options) : await (await playwright.launch(options)).newContext(options);
+    const page = context.pages?.()[0] || await context.newPage();
+    const media = [];
+    page.on("request", (req) => {
+      const u = typeof req.url === "function" ? req.url() : req.url();
+      if (BROWSER_MEDIA_RE.test(u) && !media.includes(u)) media.push(u);
+    });
+    try {
+      await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs });
+      for (const selector of PLAY_SELECTORS) {
+        try {
+          const el = page.locator(selector).first();
+          if (await el.count()) await el.click({ timeout: 1500, force: true });
+        } catch {
+        }
+      }
+      await page.waitForTimeout(Math.min(4e3, timeoutMs / 2));
+    } catch {
+    }
+    const cookies = cookiesToHeader(await context.cookies().catch(() => []));
+    return {
+      engine: "playwright",
+      media: media.find((u) => /\.m3u8|\.mp4/i.test(u)) || null,
+      cookies,
+      userAgent: BROWSER_USER_AGENT
+    };
+  } catch {
+    return null;
+  } finally {
+    await context?.close().catch(() => {
+    });
+  }
+}
+async function solveWithPuppeteer(targetUrl, { referer, timeoutMs, profileDir }) {
+  let puppeteer;
+  try {
+    const mod = await import("puppeteer");
+    puppeteer = mod.default || mod;
+  } catch {
+    return null;
+  }
+  let browser;
+  try {
+    if (profileDir) await (0, import_promises2.mkdir)(profileDir, { recursive: true });
+    browser = await puppeteer.launch({
+      headless: BROWSER_HEADLESS,
+      executablePath: BROWSER_PATH || void 0,
+      userDataDir: profileDir || void 0,
+      args: CHROME_ARGS
+    });
+    const page = await browser.newPage();
+    await page.setUserAgent(BROWSER_USER_AGENT);
+    if (referer) await page.setExtraHTTPHeaders({ Referer: referer });
+    const media = [];
+    page.on("request", (req) => {
+      const u = req.url();
+      if (BROWSER_MEDIA_RE.test(u) && !media.includes(u)) media.push(u);
+    });
+    try {
+      await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs });
+      for (const selector of PLAY_SELECTORS) {
+        try {
+          const el = await page.$(selector);
+          if (el) await el.click();
+        } catch {
+        }
+      }
+      await new Promise((r) => setTimeout(r, Math.min(4e3, timeoutMs / 2)));
+    } catch {
+    }
+    const cookies = cookiesToHeader(await page.cookies(targetUrl).catch(() => []));
+    return {
+      engine: "puppeteer",
+      media: media.find((u) => /\.m3u8|\.mp4/i.test(u)) || null,
+      cookies,
+      userAgent: BROWSER_USER_AGENT
+    };
+  } catch {
+    return null;
+  } finally {
+    await browser?.close().catch(() => {
+    });
+  }
+}
+async function solveWithBrowser(targetUrl, { referer = "", timeoutMs = EMBED_TIMEOUT_MS } = {}) {
+  if (!BROWSER_FALLBACK) return null;
+  const profileDir = BROWSER_PROFILE_DIR ? (0, import_node_path.resolve)(BROWSER_PROFILE_DIR) : "";
+  for (const solver of [solveWithPlaywright, solveWithPuppeteer]) {
+    const result = await solver(targetUrl, { referer, timeoutMs, profileDir });
+    if (result) return result;
+  }
+  return null;
 }
 
 // src/html.js
@@ -1096,49 +1224,6 @@ function playerUrlCandidates(url) {
   }
   return candidates;
 }
-async function browserResolve(targetUrl, referer, timeoutMs = EMBED_TIMEOUT_MS) {
-  if (!BROWSER_FALLBACK) return null;
-  let chromium;
-  try {
-    ({ chromium } = await import("playwright"));
-  } catch {
-    return null;
-  }
-  const launchOptions = { headless: true, args: ["--no-sandbox", "--disable-blink-features=AutomationControlled"] };
-  if (BROWSER_PATH) launchOptions.executablePath = BROWSER_PATH;
-  let browser;
-  try {
-    browser = await chromium.launch(launchOptions);
-    const context = await browser.newContext({
-      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-      extraHTTPHeaders: referer ? { Referer: referer } : {}
-    });
-    const page = await context.newPage();
-    const media = [];
-    page.on("request", (req) => {
-      const u = req.url();
-      if (looksLikeMedia(u) && !media.includes(u)) media.push(u);
-    });
-    try {
-      await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs });
-      for (const selector of [".play-btn", "[class*=play]", "button", "video"]) {
-        try {
-          const el = page.locator(selector).first();
-          if (await el.count()) await el.click({ timeout: 1500, force: true });
-        } catch {
-        }
-      }
-      await page.waitForTimeout(Math.min(4e3, timeoutMs / 2));
-    } catch {
-    }
-    return media.find((u) => /\.m3u8|\.mp4/i.test(u)) || null;
-  } catch {
-    return null;
-  } finally {
-    await browser?.close().catch(() => {
-    });
-  }
-}
 async function walkCandidate(startUrl, { referer, cookieJar, timeoutMs, fetchTimeoutMs, allowPrivate }) {
   const startedAt = Date.now();
   const visited = /* @__PURE__ */ new Set();
@@ -1218,6 +1303,7 @@ ${unpacked}` : html2, current)) {
 }
 async function resolveEmbed(pageUrl, {
   referer = null,
+  cookie = "",
   timeoutMs = EMBED_TIMEOUT_MS,
   fetchTimeoutMs = Math.min(8e3, TIMEOUT_MS),
   allowPrivate = false,
@@ -1225,6 +1311,8 @@ async function resolveEmbed(pageUrl, {
 } = {}) {
   const startedAt = Date.now();
   const cookieJar = new CookieJar();
+  if (cookie) cookieJar.absorb(String(cookie).split(/;\s*/), pageUrl);
+  let browserInfo = null;
   const candidates = playerUrlCandidates(pageUrl);
   const tried = [];
   let best = null;
@@ -1245,7 +1333,12 @@ async function resolveEmbed(pageUrl, {
   }
   const mediaUrls = best?.collected ?? [];
   if (!mediaUrls.length && browser && Date.now() - startedAt < timeoutMs) {
-    browserMedia = await browserResolve(pageUrl, referer, Math.max(2e3, timeoutMs - (Date.now() - startedAt)));
+    browserInfo = await solveWithBrowser(pageUrl, {
+      referer: referer || pageUrl,
+      timeoutMs: Math.max(2e3, timeoutMs - (Date.now() - startedAt))
+    });
+    browserMedia = browserInfo?.media || null;
+    if (browserInfo?.cookies) cookieJar.absorb(browserInfo.cookies.split(/;\s*/), pageUrl);
     if (browserMedia) mediaUrls.push(browserMedia);
   }
   const status = mediaUrls.length ? "resolved" : best?.blockedBy ? "blocked" : best?.dead ? "dead" : best?.ok ? "no-media" : "unreachable";
@@ -1260,7 +1353,8 @@ async function resolveEmbed(pageUrl, {
     cookie: cookieJar.header(mediaUrls[0] || pageUrl) || "",
     iframeSrc: best?.firstIframe ?? null,
     redirectTarget: mediaUrls[0] ?? best?.firstIframe ?? pageUrl,
-    via: browserMedia && !best?.collected.length ? "browser" : candidates.length > 1 && mediaUrls.length ? "rule" : "static",
+    via: browserMedia && !best?.collected.length ? `browser:${browserInfo?.engine || "unknown"}` : candidates.length > 1 && mediaUrls.length ? "rule" : "static",
+    browser: browserInfo ? { engine: browserInfo.engine, userAgent: browserInfo.userAgent } : null,
     candidatesTried: tried,
     hops: best?.hops ?? 0,
     httpStatus: best?.httpStatus ?? 0,
@@ -1814,12 +1908,12 @@ function parseListing(html2, base = "", { widgetId = null } = {}) {
 // src/scraper.js
 var here = (() => {
   try {
-    return (0, import_node_path.dirname)((0, import_node_url.fileURLToPath)(void 0));
+    return (0, import_node_path2.dirname)((0, import_node_url.fileURLToPath)(void 0));
   } catch {
     return process.cwd();
   }
 })();
-var DEAD_HOSTS_FILE = (0, import_node_path.join)(here, "..", "data", "dead-hosts.json");
+var DEAD_HOSTS_FILE = (0, import_node_path2.join)(here, "..", "data", "dead-hosts.json");
 function encodeSlug(slug) {
   const value = String(slug || "");
   try {
@@ -1856,9 +1950,9 @@ var TooniboyScraper = class {
   async loadDeadHosts() {
     if (this.loadedDeadHosts) return;
     this.loadedDeadHosts = true;
-    for (const file of [DEAD_HOSTS_FILE, (0, import_node_path.join)(process.cwd(), "data", "dead-hosts.json")]) {
+    for (const file of [DEAD_HOSTS_FILE, (0, import_node_path2.join)(process.cwd(), "data", "dead-hosts.json")]) {
       try {
-        const raw = await (0, import_promises2.readFile)(file, "utf8");
+        const raw = await (0, import_promises3.readFile)(file, "utf8");
         const parsed = JSON.parse(raw);
         for (const host of Object.keys(parsed?.hosts || {})) this.deadHosts.add(host.toLowerCase());
         break;
@@ -1928,11 +2022,11 @@ var TooniboyScraper = class {
     const { html: html2 } = await this.getHtml(`/series/${encodeSlug(slug)}/season/${season}`);
     return parseEpisodes(html2, this.baseUrl).map((episode) => ({ ...episode, seasonNumber: Number(season) }));
   }
-  async getEpisode(slug, { resolve = false, timeoutMs = EMBED_TIMEOUT_MS, apiBase = "" } = {}) {
+  async getEpisode(slug, { resolve: resolve2 = false, timeoutMs = EMBED_TIMEOUT_MS, apiBase = "", cookie = "" } = {}) {
     const { html: html2, url } = await this.getHtml(`/episode/${encodeSlug(slug)}/`);
     const parsed = parseEpisode(html2, this.baseUrl, slug);
-    if (!resolve) return { url, ...parsed };
-    return this.resolveEpisodeData({ url, ...parsed }, { timeoutMs, apiBase });
+    if (!resolve2) return { url, ...parsed };
+    return this.resolveEpisodeData({ url, ...parsed }, { timeoutMs, apiBase, cookie });
   }
   async getCatalog(page = 1) {
     const path = page > 1 ? `/series/page/${page}/` : "/series/";
@@ -1956,10 +2050,11 @@ var TooniboyScraper = class {
     const { html: html2 } = await this.getHtml(url);
     return { page, ...parseListing(html2, this.baseUrl) };
   }
-  async resolveLink(url, { referer = null, timeoutMs = EMBED_TIMEOUT_MS } = {}) {
+  async resolveLink(url, { referer = null, cookie = "", timeoutMs = EMBED_TIMEOUT_MS } = {}) {
     await this.loadDeadHosts();
     return resolveEmbed(url, {
       referer: referer || `${this.baseUrl}/`,
+      cookie,
       timeoutMs,
       allowPrivate: this.allowPrivate(url)
     });
@@ -1968,7 +2063,7 @@ var TooniboyScraper = class {
    * Resolve every iframe server and download mirror of an episode, rank them
    * by likelihood of actual playback, and attach playable URLs for every row.
    */
-  async resolveEpisodeData(episode, { timeoutMs = EMBED_TIMEOUT_MS, apiBase = "" } = {}) {
+  async resolveEpisodeData(episode, { timeoutMs = EMBED_TIMEOUT_MS, apiBase = "", cookie = "" } = {}) {
     await this.loadDeadHosts();
     const raw = [
       ...(episode.servers || []).map((server) => ({ ...server, originalUrl: server.originalUrl || server.url })),
@@ -1983,11 +2078,13 @@ var TooniboyScraper = class {
     const resolved = await mapWithConcurrency(unique, this.concurrency, async (server) => {
       const result = await resolveEmbed(server.originalUrl, {
         referer: episode.url || `${this.baseUrl}/`,
+        cookie,
         timeoutMs,
         allowPrivate: this.allowPrivate(server.originalUrl)
       });
       const verified = result.status === "resolved" ? await verifyResolvedMedia(result, {
         episodeUrl: episode.url || `${this.baseUrl}/`,
+        cookie: result.cookie || cookie,
         allowPrivate: (url) => this.allowPrivate(url)
       }) : {
         status: result.status,
@@ -2000,7 +2097,7 @@ var TooniboyScraper = class {
     });
     const servers = resolved.map(({ server, result }, index) => {
       const streamReferer = result.referer && !looksLikeMedia(result.referer) ? result.referer : result.iframeSrc || server.originalUrl;
-      const streamUrl = result.videoUrl && apiBase ? `${apiBase}/stream?url=${encodeURIComponent(result.videoUrl)}&referer=${encodeURIComponent(streamReferer)}` : null;
+      const streamUrl = result.videoUrl && apiBase ? `${apiBase}/stream?url=${encodeURIComponent(result.videoUrl)}&referer=${encodeURIComponent(streamReferer)}` + (result.cookie ? `&cookie=${encodeURIComponent(result.cookie)}` : "") : null;
       const playUrl = apiBase ? `${apiBase}/player?url=${encodeURIComponent(server.originalUrl)}` : `/player?url=${encodeURIComponent(server.originalUrl)}`;
       const embedUrl = apiBase ? `${apiBase}/player/embed?url=${encodeURIComponent(server.originalUrl)}` : `/player/embed?url=${encodeURIComponent(server.originalUrl)}`;
       const working = result.status === "resolved";
@@ -2047,7 +2144,7 @@ var TooniboyScraper = class {
     };
   }
 };
-async function verifyResolvedMedia(result, { episodeUrl, allowPrivate }) {
+async function verifyResolvedMedia(result, { episodeUrl, cookie = "", allowPrivate }) {
   const candidates = (result.mediaUrls || []).filter(Boolean).slice(0, 2);
   if (!candidates.length) {
     return { status: "unreachable", blockedBy: result.blockedBy || null, videoUrl: null, mediaUrls: [], probe: null };
@@ -2055,7 +2152,7 @@ async function verifyResolvedMedia(result, { episodeUrl, allowPrivate }) {
   const referer = result.referer || result.iframeSrc || episodeUrl;
   const probes = await Promise.all(candidates.map((url) => probeMediaUrl(url, {
     referer,
-    cookie: result.cookie || "",
+    cookie: cookie || result.cookie || "",
     allowPrivate: allowPrivate(url),
     timeoutMs: 4e3
   }).catch((err) => ({ ok: false, status: 0, blockedBy: null, reason: err?.message || "probe failed" }))));
@@ -2356,7 +2453,7 @@ async function handleRequest(req, res) {
   }
   if (path === "/" && !PUBLIC_URL) {
     try {
-      const consoleHtml = await (0, import_promises3.readFile)((0, import_node_path2.join)(process.cwd(), "index.html"), "utf8");
+      const consoleHtml = await (0, import_promises4.readFile)((0, import_node_path3.join)(process.cwd(), "index.html"), "utf8");
       html(res, consoleHtml);
       return;
     } catch {
@@ -2412,8 +2509,12 @@ async function handleRequest(req, res) {
     }
     m = path.match(/^\/episode\/([^/]+)$/);
     if (m) {
-      const resolve = param(url, "resolve", "1") !== "0";
-      const data = await scraper.getEpisode(m[1], { resolve, apiBase });
+      const resolve2 = param(url, "resolve", "1") !== "0";
+      const data = await scraper.getEpisode(m[1], {
+        resolve: resolve2,
+        apiBase,
+        cookie: param(url, "cookie") || void 0
+      });
       ok(res, data, data.stats, { "Cache-Control": "no-store" });
       return;
     }
@@ -2441,12 +2542,14 @@ async function handleRequest(req, res) {
         return;
       }
       const result = await scraper.resolveLink(target, {
-        referer: param(url, "referer") || void 0
+        referer: param(url, "referer") || void 0,
+        cookie: param(url, "cookie") || void 0
       });
       if (param(url, "json") === "1") {
+        const streamReferer = result.referer || result.iframeSrc || target;
         ok(res, {
           ...result,
-          streamUrl: result.videoUrl ? `${apiBase}/stream?url=${encodeURIComponent(result.videoUrl)}&referer=${encodeURIComponent(result.iframeSrc || target)}` : null,
+          streamUrl: result.videoUrl ? `${apiBase}/stream?url=${encodeURIComponent(result.videoUrl)}&referer=${encodeURIComponent(streamReferer)}` + (result.cookie ? `&cookie=${encodeURIComponent(result.cookie)}` : "") : null,
           playUrl: `${apiBase}/player?url=${encodeURIComponent(target)}`,
           embedUrl: `${apiBase}/player/embed?url=${encodeURIComponent(target)}`
         }, void 0, { "Cache-Control": "no-store" });
@@ -2517,7 +2620,11 @@ async function handleRequest(req, res) {
       let title = param(url, "title") || "Tooniboy Player";
       let poster = param(url, "poster");
       if (slug) {
-        const episode = await scraper.getEpisode(slug, { resolve: true, apiBase });
+        const episode = await scraper.getEpisode(slug, {
+          resolve: true,
+          apiBase,
+          cookie: param(url, "cookie") || void 0
+        });
         servers = episode.servers || [];
         title = param(url, "title") || episode.title || title;
         poster = poster || episode.image || "";

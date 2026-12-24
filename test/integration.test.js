@@ -234,3 +234,16 @@ test('Unicode episode slugs stay percent-encoded and resolve servers', async () 
   assert.equal(body.data.slug, 'naruto-shipp%C5%ABden-19x400');
   assert.ok(body.stats.resolved >= 1, `expected >=1 resolved server, got ${body.stats.resolved}`);
 });
+
+test('embed and episode accept a clearance cookie and propagate it to streamUrl', async () => {
+  const cookie = 'cf_clearance=demo123';
+  const embed = await get(`/embed?url=${encodeURIComponent(`${base}/embed/ruby`)}&json=1&cookie=${encodeURIComponent(cookie)}`);
+  assert.equal(embed.status, 200);
+  const body = await embed.json();
+  assert.equal(body.success, true);
+  assert.match(decodeURIComponent(body.data.streamUrl), /cookie=cf_clearance%3Ddemo123|cookie=cf_clearance=demo123/);
+
+  const ep = await get(`/episode/black-torch-1x12?resolve=1&cookie=${encodeURIComponent(cookie)}`);
+  assert.equal(ep.status, 200);
+  assert.equal((await ep.json()).success, true);
+});

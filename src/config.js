@@ -30,7 +30,9 @@ export const HTTP_PROXY = process.env.HTTPS_PROXY || process.env.https_proxy || 
 export const FLARESOLVERR_URL = (process.env.FLARESOLVERR_URL || '').replace(/\/+$/, '');
 export const FLARESOLVERR_TIMEOUT_MS = envNum('FLARESOLVERR_TIMEOUT_MS', 45_000);
 export const BROWSER_FALLBACK = envBool('BROWSER_FALLBACK', false);
-export const BROWSER_PATH = process.env.PLAYWRIGHT_CHROME_PATH || '';
+export const BROWSER_PATH = process.env.PLAYWRIGHT_CHROME_PATH || process.env.PUPPETEER_EXECUTABLE_PATH || '';
+export const BROWSER_HEADLESS = envBool('BROWSER_HEADLESS', true);
+export const BROWSER_PROFILE_DIR = process.env.BROWSER_PROFILE_DIR || '';
 
 export const DEFAULT_USER_AGENTS = [
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
@@ -42,6 +44,7 @@ export const DEFAULT_USER_AGENTS = [
 export const USER_AGENTS = process.env.USER_AGENTS
   ? process.env.USER_AGENTS.split(',').map(s => s.trim()).filter(Boolean)
   : DEFAULT_USER_AGENTS;
+export const BROWSER_USER_AGENT = process.env.BROWSER_USER_AGENT || USER_AGENTS[0];
 
 /** Frames/chrome that are never video players. */
 export const IFRAME_DENY_RE = /(?:facebook\.com\/plugins|platform\.twitter|recaptcha|google\.com\/(?:maps|recaptcha)|gravatar|disqus|doubleclick|googletagmanager|addthis|sharethis|youtube\.com\/embed\/about:blank)/i;
