@@ -14,6 +14,69 @@ const envBool = (name, fallback = false) => {
 };
 
 export const BASE_URL = (process.env.BASE_URL || 'https://tooniboy.xyz').replace(/\/+$/, '');
+
+/**
+ * Supported upstream sites. `tooniboy` honours BASE_URL (for custom mirrors),
+ * while additional sites are selectable per request via `?site=<id|host|url>`
+ * or the `x-site` header without restarting the API.
+ */
+export const SITES = Object.freeze({
+  tooniboy: {
+    id: 'tooniboy',
+    name: 'Tooniboy',
+    baseUrl: 'https://tooniboy.xyz',
+    aliases: ['tooniboy', 'tooniboy.xyz'],
+    homePath: '/home',
+    homeFallbackPath: '/',
+    searchPath: (query, page = 1) => (page > 1
+      ? `/s?q=${encodeURIComponent(query)}&page=${page}`
+      : `/s?q=${encodeURIComponent(query)}`),
+    titleSuffix: /(?:\||–|—|-)\s*(?:tooniboy|toonstream).*$/i,
+  },
+  animesalt: {
+    id: 'animesalt',
+    name: 'Anime Salt',
+    baseUrl: 'https://animesalt.cx',
+    aliases: ['animesalt', 'animesalt.cx', 'www.animesalt.cx'],
+    homePath: '/',
+    homeFallbackPath: '/',
+    searchPath: (query, page = 1) => `/?s=${encodeURIComponent(query)}${page > 1 ? `&paged=${page}` : ''}`,
+    titleSuffix: /(?:\||–|—|-)\s*anime\s*salt.*$/i,
+  },
+});
+
+export const DEFAULT_SITE = (() => {
+  const match = Object.values(SITES).find(site => site.baseUrl === BASE_URL
+    || site.aliases.some(alias => alias === BASE_URL.replace(/^https?:\/\//i, '').replace(/\/+$/, '')));
+  return match?.id || 'tooniboy';
+})();
+
+/** Resolve a `site` selector (id, hostname, or full URL) to a site profile. */
+export function resolveSite(input = '', fallback = DEFAULT_SITE) {
+  const raw = String(input || '').trim().toLowerCase().replace(/\/+$/, '');
+  if (!raw) return { ...(SITES[fallback] || SITES.tooniboy), baseUrl: BASE_URL };
+  const normalized = raw.replace(/^https?:\/\//, '').replace(/^www\./, '').split(/[/?#]/)[0];
+  for (const site of Object.values(SITES)) {
+    if (site.id === normalized || site.aliases.some(alias => alias.replace(/^www\./, '') === normalized)) {
+      return { ...site, baseUrl: site.id === 'tooniboy' ? BASE_URL : site.baseUrl };
+    }
+  }
+  // Custom upstream mirror (including local mock servers in tests).
+  if (/^(?:\d{1,3}(?:\.\d{1,3}){3}|localhost|\[::1\]|(?:[\w-]+\.)+[a-z]{2,})(?::\d+)?$/.test(normalized)) {
+    const baseUrl = (/^https?:\/\//i.test(raw) ? raw : `https://${normalized}`).replace(/\/+$/, '');
+    return {
+      id: normalized,
+      name: normalized,
+      baseUrl,
+      aliases: [normalized],
+      homePath: '/',
+      homeFallbackPath: '/',
+      searchPath: (query, page = 1) => `/?s=${encodeURIComponent(query)}${page > 1 ? `&paged=${page}` : ''}`,
+      titleSuffix: /(?:\||–|—|-)\s*(?:tooniboy|toonstream|anime\s*salt).*$/i,
+    };
+  }
+  return { ...(SITES[fallback] || SITES.tooniboy), baseUrl: BASE_URL };
+}
 export const HOST = process.env.HOST || '0.0.0.0';
 export const PORT = envNum('PORT', 3000);
 export const PUBLIC_URL = (process.env.PUBLIC_URL || '').replace(/\/+$/, '');

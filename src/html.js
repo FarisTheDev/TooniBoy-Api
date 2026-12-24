@@ -69,7 +69,10 @@ function parseAttributes(openTag) {
   const attrRe = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
   let match;
   while ((match = attrRe.exec(body)) !== null) {
-    attrs[match[1].toLowerCase()] = decodeHtml(match[2] ?? match[3] ?? match[4] ?? '');
+    const value = decodeHtml(match[2] ?? match[3] ?? match[4] ?? '');
+    const key = match[1].toLowerCase();
+    // Tolerate unquoted attribute boundaries inside href (Anime Salt Mega rows).
+    attrs[key] = key === 'href' ? value.replace(/\s+[a-z][\w-]*\s*=\s*$/i, '').trim() : value;
   }
   return attrs;
 }
@@ -188,6 +191,7 @@ export function extractElements(html, tags = null, options = {}) {
         html: source.slice(node.start, node.end),
         innerHtml: source.slice(node.openEnd, node.closeStart),
         start: node.start,
+        end: node.end,
         ancestors,
       };
     });
@@ -198,7 +202,11 @@ export function extractLinks(html, base = '') {
   for (const match of String(html ?? '').matchAll(/<a\b[^>]*>([\s\S]*?)<\/a\s*>/gi)) {
     const openEnd = match[0].indexOf('>') + 1;
     const attrs = parseAttributes(match[0].slice(0, openEnd));
-    const href = attrs.href ? decodeHtml(attrs.href) : '';
+    // Some themes leave an unquoted attribute boundary inside href
+    // (e.g. `...?trid=11470 class="btn"`); drop the trailing stray key.
+    const href = attrs.href
+      ? decodeHtml(attrs.href).replace(/\s+[a-z][\w-]*\s*=\s*$/i, '').trim()
+      : '';
     const title = cleanText(match[1]) || attrs.title || attrs['aria-label'] || '';
     if (!href || /^\s*(?:#|javascript:)/i.test(href)) continue;
     links.push({
@@ -279,9 +287,11 @@ export function parseMediaItem(html, base = '') {
     ?? cleanText(html).match(/\b([\d.]+)\s*(?:TMDB|IMDb)\b/i)?.[1] ?? null;
   const url = link.href.startsWith('/') && base ? absolutizeUrl(link.href, base) : link.href;
 
+  const headingTitle = cleanText(extractElements(html, ['h1', 'h2', 'h3', 'h4'])[0]?.text || '');
+  const altTitle = cleanText(imageNode?.attrs.alt || '').replace(/^image\s+/i, '');
   return {
     id: id || link.href.replace(/\/+$/, '').split('/').pop() || null,
-    title: cleanText(link.title) || imageNode?.attrs.alt || '',
+    title: cleanText(link.title) || headingTitle || altTitle || '',
     image: normalizeImage(imageSrc ? absolutizeUrl(imageSrc, base) : null),
     imageAlt: imageNode?.attrs.alt || '',
     rating,
@@ -353,6 +363,56 @@ export function scrapeMediaList(html, containerId = null, base = '') {
     const key = item?.url || `${item?.title}|${item?.image}`;
     if (!item?.title || !item.url || seen.has(key)) continue;
     seen.add(key);
+    items.push(item);
+  }
+  return items;
+}
+
+/** Torofilm "Most-Watched" chart cards (`.chart-item`). */
+export function scrapeChartItems(html, base = '') {
+  const nodes = extractElements(html, ['div', 'li'])
+    .filter(node => /(?:^|\s)chart-item(?:\s|$)/i.test(node.attrs.class || '') && /<a\b/i.test(node.html));
+  const items = [];
+  const seen = new Set();
+  for (const node of nodes) {
+    const link = extractLinks(node.html, base).find(item => /\/(?:series|movies|episode)\//i.test(item.href));
+    const titleNode = extractElements(node.html, ['div', 'h2', 'h3', 'h4'])
+      .find(child => /(?:^|\s)chart-title(?:\s|$)/i.test(child.attrs.class || ''));
+    const imageNode = extractElements(node.html, 'img').find(child => {
+      const src = child.attrs['data-src'] || child.attrs['data-lazy-src'] || child.attrs.src;
+      return src && !/^data:image\//i.test(src);
+    });
+    const title = cleanText(titleNode?.text || link?.title || '')
+      || cleanText(imageNode?.attrs.alt || '').replace(/^image\s+/i, '');
+    const url = link ? (link.href.startsWith('/') && base ? absolutizeUrl(link.href, base) : link.href) : null;
+    if (!title || !url || seen.has(url)) continue;
+    seen.add(url);
+    const rawImage = imageNode && (imageNode.attrs['data-src'] || imageNode.attrs['data-lazy-src'] || imageNode.attrs.src);
+    items.push({
+      id: url.replace(/\/+$/, '').split('/').pop() || null,
+      title,
+      image: normalizeImage(rawImage ? absolutizeUrl(rawImage, base) : null),
+      imageAlt: imageNode?.attrs.alt || '',
+      rating: null,
+      url,
+      categories: [], tags: [], cast: [], directors: [], countries: [],
+      year: null, contentType: /\/movies\//i.test(url) ? 'movie' : 'series',
+    });
+  }
+  return items;
+}
+
+/** Torofilm Swiper slides (`.swiper-slide` wrapping `<article class="post">`). */
+export function scrapeSlideArticles(html, base = '') {
+  const slides = extractElements(html, '*')
+    .filter(node => /(?:^|\s)swiper-slide(?:\s|$)/i.test(node.attrs.class || '') && /<article\b/i.test(node.html));
+  const items = [];
+  const seen = new Set();
+  for (const slide of slides) {
+    const article = extractElements(slide.html, 'article')[0];
+    const item = parseMediaItem(article?.html || slide.html, base);
+    if (!item?.title || !item.url || seen.has(item.url)) continue;
+    seen.add(item.url);
     items.push(item);
   }
   return items;

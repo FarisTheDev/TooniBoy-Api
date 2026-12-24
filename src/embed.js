@@ -21,10 +21,44 @@ const STREAM_HINT_RE = /(?:manifest|hls|playlist|\.m3u8)/i;
 const PLACEHOLDER_MEDIA_RE = /(?:example\.com|\.js(?:$|[?#])|\.css(?:$|[?#])|google-analytics|doubleclick)/i;
 const DEAD_PAGE_RE = /video (?:is )?(?:unavailable|expired|removed|deleted)|no longer here|may have expired|(?:domain|site|video)[\s\S]{0,80}for sale|has been (?:deleted|removed)|content (?:deleted|unavailable)|file (?:was )?(?:deleted|removed)/i;
 const IFRAME_SRC_ATTRS = ['src', 'data-src', 'data-lazy-src', 'data-embed', 'data-original', 'data-url'];
-const PLAYER_API_KEYS = ['streamingurl', 'video_url', 'videourl', 'stream_url', 'streamurl', 'file', 'url', 'src', 'source', 'hls', 'm3u8', 'playlist'];
+const PLAYER_API_KEYS = [
+  'streamingurl', 'video_url', 'videourl', 'stream_url', 'streamurl', 'file', 'url',
+  'src', 'source', 'hls', 'm3u8', 'playlist', 'videosource', 'downloadlinks', 'videosources',
+];
 
 export function looksLikeMedia(url) {
   return MEDIA_URL_RE.test(String(url ?? ''));
+}
+
+/**
+ * Anime Salt (Torofilm) packs its multi-language Abyss feeds into a base64
+ * JSON `data=` query on `player.php`. Decode it into individual player links
+ * so no language is silently collapsed into a single "Animesalt" server.
+ */
+export function decodePlayerPhpData(url, base = '') {
+  try {
+    const parsed = new URL(url, base || undefined);
+    if (!/\/player\.php$/i.test(parsed.pathname)) return [];
+    let raw = parsed.searchParams.get('data') || '';
+    if (!raw) return [];
+    if (/%[0-9a-f]{2}/i.test(raw)) {
+      try { raw = decodeURIComponent(raw); } catch { /* keep */ }
+    }
+    const json = JSON.parse(Buffer.from(raw, 'base64').toString('utf8'));
+    const entries = Array.isArray(json) ? json
+      : Array.isArray(json?.links) ? json.links
+        : Array.isArray(json?.sources) ? json.sources : [];
+    return entries.map(entry => {
+      if (typeof entry === 'string') {
+        const link = absolutizeUrl(entry, parsed.origin);
+        return link ? { language: 'Default', link } : null;
+      }
+      const link = absolutizeUrl(entry?.link || entry?.url || entry?.src || '', parsed.origin);
+      return link ? { language: cleanText(entry?.language || entry?.label || '') || 'Default', link } : null;
+    }).filter(Boolean);
+  } catch {
+    return [];
+  }
 }
 
 /** Collect every usable iframe URL from a page, in document order. */
@@ -131,7 +165,6 @@ export function extractScriptRedirect(html, pageUrl = '') {
   const source = String(html ?? '').replace(/\\+\//g, '/');
   const patterns = [
     /(?:window\.|document\.)?location\.(?:href\s*=\s*|replace\(\s*|assign\(\s*)["']([^"']{4,2000})["']/i,
-    /(?:window\.|document\.)?location\s*=\s*["']([^"']{4,2000})["']/i,
     /<meta[^>]+http-equiv\s*=\s*["']?refresh["']?[^>]*content\s*=\s*["'][^"']*url\s*=\s*([^"'>]+)["']/i,
   ];
   for (const pattern of patterns) {
@@ -186,6 +219,51 @@ export async function probePlayerApi(html, pageUrl, { timeoutMs = 6000, headers 
     if (!res.ok) return null;
     const urls = mediaUrlsFromJson(res.json(), pageUrl);
     return urls[0] ? { url: urls[0], endpoint } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Ravok / VPlayer-style players POST `{hash, r}` to their same-origin
+ * `/player/index.php?data=<id>&do=getVideo` endpoint and receive the real HLS
+ * `videoSource`. Replay that exact browser request when no static source exists.
+ */
+export async function probeRavokApi(html, pageUrl, { referer = '', timeoutMs = 6000, headers = {} } = {}) {
+  const source = String(html ?? '');
+  const idMatch = source.match(/\bVPlayer\s*\(\s*["']([a-zA-Z0-9_-]{8,})["']/);
+  if (!idMatch) return null;
+  if (!/\/player\/index\.php\?data=/i.test(source)
+    && !/\/player\/assets\/scripts\.php/i.test(source)
+    && !/ravok\.buzz/i.test(pageUrl)) return null;
+  let endpoint, id;
+  try {
+    id = idMatch[1];
+    endpoint = absolutizeUrl(`/player/index.php?data=${encodeURIComponent(id)}&do=getVideo`, pageUrl);
+    if (new URL(endpoint).host !== new URL(pageUrl).host) return null;
+  } catch { return null; }
+  const form = new URLSearchParams({ hash: id, r: referer || pageUrl }).toString();
+  try {
+    const res = await fetchWithWalls(endpoint, {
+      method: 'POST',
+      body: form,
+      referer: pageUrl,
+      headers: {
+        ...headers,
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        Accept: 'application/json, text/javascript, */*; q=0.01',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+      timeoutMs, retries: 0, allowPrivate: /^https?:\/\/(?:localhost|127\.0\.0\.1)/i.test(pageUrl),
+    });
+    if (!res.ok) return null;
+    let payload = res.json();
+    if (typeof payload === 'string') {
+      try { payload = JSON.parse(payload); } catch { return null; }
+    }
+    const urls = mediaUrlsFromJson(payload, pageUrl);
+    const media = urls.find(url => looksLikeMedia(url) || STREAM_HINT_RE.test(url)) || urls[0];
+    return media ? { url: media, endpoint } : null;
   } catch {
     return null;
   }
@@ -258,13 +336,21 @@ async function walkCandidate(startUrl, {
         if (!collected.includes(url)) collected.push(url);
       }
     }
-    const iframeSrc = extractIframeUrls(html, current)[0] || null;
+    const iframeSrc = extractIframeUrls(html, current)[0] || decodePlayerPhpData(current)[0]?.link || null;
     if (!collected.length && !iframeSrc) {
       const api = await probePlayerApi(html, current, {
         timeoutMs: Math.max(1500, fetchTimeoutMs - 1000),
         headers: buildRequestHeaders({ url: current, referer: hopReferer, dest: 'document' }),
       });
       if (api?.url) collected.push(api.url);
+      else {
+        const ravok = await probeRavokApi(unpacked ? `${html}\n${unpacked}` : html, current, {
+          referer: hopReferer || current,
+          timeoutMs: Math.max(1500, fetchTimeoutMs - 1000),
+          headers: buildRequestHeaders({ url: current, referer: hopReferer, dest: 'document' }),
+        });
+        if (ravok?.url) collected.push(ravok.url);
+      }
     }
     const scriptRedirect = !collected.length ? extractScriptRedirect(html, current) : null;
     if (!iframeSrc && scriptRedirect) {

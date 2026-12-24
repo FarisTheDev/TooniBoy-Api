@@ -6,10 +6,11 @@
 
 import {
   absolutizeUrl, cleanText, extractElements, extractLinks, extractMetadata,
-  extractScheduleObj, extractTermLinks, normalizeImage, scrapeMediaList,
-  scrapeNamedMediaList, scrapePagination,
+  extractScheduleObj, extractTermLinks, normalizeImage, scrapeChartItems,
+  scrapeMediaList, scrapeNamedMediaList, scrapePagination, scrapeSlideArticles,
 } from './html.js';
-import { IFRAME_DENY_RE } from './config.js';
+import { decodePlayerPhpData } from './embed.js';
+import { IFRAME_DENY_RE, SITES } from './config.js';
 
 const LANGUAGES = [
   ['English', /\b(?:english|eng)\b/i],
@@ -48,12 +49,20 @@ function firstImage(html, base = '') {
   return { src: normalizeImage(absolutizeUrl(raw, base)), alt: image.attrs.alt || image.attrs.title || '' };
 }
 
-function titleFromHtml(html, slug = '') {
+function titleFromHtml(html, slug = '', pageText = '') {
   const heading = extractElements(html, ['h1', 'h2'])
     .find(node => /(?:^|\s)entry-title(?:\s|$)/i.test(node.attrs.class || '') || node.tag === 'h1');
-  const documentTitle = extractElements(html, 'title')[0]?.text || '';
-  const title = cleanText(heading?.text || documentTitle)
-    .replace(/\s*[|–—-]\s*(?:tooniboy|toonstream).*$/i, '')
+  const documentTitle = cleanText(extractElements(html, 'title')[0]?.text || '');
+  const suffix = Object.values(SITES)
+    .map(site => site.titleSuffix.source).join('|');
+  const strippedDocTitle = documentTitle.replace(new RegExp(`(?:${suffix})$`, 'i'), '').trim();
+  // Anime Salt puts the series name in <h1> and the episode title in <title>
+  // plus a "Season N Episode M - <title>" caption. Prefer the episode title.
+  const episodeCaption = (pageText || cleanText(html))
+    .match(/Season\s*\d+\s*Episode\s*\d+\s*[-–—]\s*([^|]{2,120})/i)?.[1]?.trim();
+  const headingText = cleanText(heading?.text || '');
+  const title = (episodeCaption && strippedDocTitle && strippedDocTitle !== headingText
+    ? strippedDocTitle : (headingText || strippedDocTitle))
     .trim();
   return title || cleanText(slug.replace(/-\d{1,2}x\d{1,3}$/i, '').replace(/-/g, ' '));
 }
@@ -67,9 +76,36 @@ function iframeSourceAttrs(element) {
   return '';
 }
 
+/** Collect Torofilm heading-scoped rails (chart grids and Swiper carousels). */
+function scrapeSectionRails(html, base = '') {
+  const headings = extractElements(html, ['h1', 'h2', 'h3', 'h4'])
+    .filter(node => /(?:^|\s)section-title(?:\s|$)/i.test(node.attrs.class || '')
+      || /^(?:most-watched|fresh drops|latest episodes?|latest series|latest movies)/i.test(cleanText(node.text)));
+  const rails = [];
+  for (const [index, heading] of headings.entries()) {
+    const next = headings[index + 1];
+    const sectionHtml = html.slice(heading.end, next?.start ?? Math.min(html.length, heading.end + 60_000));
+    const items = [
+      ...scrapeChartItems(sectionHtml, base),
+      ...scrapeSlideArticles(sectionHtml, base),
+    ];
+    if (items.length) rails.push({ heading: cleanText(heading.text), items });
+  }
+  return rails;
+}
+
+function dedupeItems(items) {
+  const seen = new Set();
+  return items.filter(item => {
+    if (!item?.url || seen.has(item.url)) return false;
+    seen.add(item.url);
+    return true;
+  });
+}
+
 /** Parse the theme's home page: rails + weekly schedule + navigation. */
 export function parseHome(html, base = '') {
-  return {
+  const result = {
     baseUrl: base,
     latestEpisodes: scrapeNamedMediaList(html, /^latest\s+episodes?$/i, base),
     latestSeries: scrapeNamedMediaList(html, /^latest\s+series$/i, base),
@@ -82,6 +118,22 @@ export function parseHome(html, base = '') {
     })).filter(item => item.title),
     media: scrapeMediaList(html, null, base),
   };
+  // Theme variant (Anime Salt): "Fresh Drops" carousel + "Most-Watched"
+  // chart widgets instead of named "Latest ..." headings.
+  if (!result.latestEpisodes.length || !result.latestSeries.length || !result.latestMovies.length) {
+    const rails = scrapeSectionRails(html, base);
+    const find = pattern => rails.find(rail => pattern.test(rail.heading))?.items || [];
+    if (!result.latestEpisodes.length) result.latestEpisodes = find(/fresh drops|latest episodes?/i);
+    if (!result.latestSeries.length) result.latestSeries = find(/most-watched series|popular series/i);
+    if (!result.latestMovies.length) result.latestMovies = find(/most-watched films|most-watched movies|popular movies|latest movies/i);
+    result.trendingSeries = find(/most-watched series|popular series/i);
+    result.trendingMovies = find(/most-watched films|most-watched movies|popular movies/i);
+  }
+  result.media = dedupeItems([
+    ...result.latestEpisodes, ...result.latestSeries, ...result.latestMovies,
+    ...result.randomSeries, ...result.randomMovies, ...result.media,
+  ]);
+  return result;
 }
 
 /** Parse search results (scoped to #aa-movies to ignore random rails). */
@@ -275,6 +327,38 @@ export function parsePlayerServers(html, base = '') {
   const servers = [];
   const seen = new Set();
 
+  // Layout 0 (Anime Salt / Torofilm): `.server-btn` buttons call
+  // `changeServer(N)` to reveal `#options-N` iframes.
+  const serverButtons = extractElements(html, ['div', 'button', 'a'])
+    .filter(node => /(?:^|\s)server-btn(?:\s|$)/i.test(node.attrs.class || '')
+      && /changeServer\s*\(\s*(\d+)\s*\)/i.test(node.attrs.onclick || ''));
+  if (serverButtons.length) {
+    for (const button of serverButtons) {
+      const index = Number(button.attrs.onclick.match(/changeServer\s*\(\s*(\d+)\s*\)/i)[1]);
+      const iframe = iframeByPane.get(String(index))
+        || orderedIframes.find(entry => entry.paneId === `#options-${index}`);
+      if (!iframe) continue;
+      const info = cleanText(extractElements(button.html, ['div', 'span'])
+        .find(node => /(?:^|\s)server-info(?:\s|$)/i.test(node.attrs.class || ''))?.text || '');
+      const label = cleanText(extractElements(button.html, ['div', 'span'])
+        .find(node => /(?:^|\s)server-name(?:\s|$)/i.test(node.attrs.class || ''))?.text || '');
+      const buttonName = info || label.replace(/server\s*\d+/i, '').trim() || `Server ${index + 1}`;
+      seen.add(iframe.src);
+      servers.push({
+        name: buttonName,
+        language: 'Default',
+        languages: [],
+        number: servers.length + 1,
+        paneId: iframe.paneId,
+        isActive: /(?:^|\s)active(?:\s|$)/i.test(button.attrs.class || ''),
+        originalUrl: iframe.src,
+        referer: iframe.src,
+        serverGroup: buttonName,
+        type: 'embed',
+      });
+    }
+  }
+
   // Layout 1: language blocks (.video-options .lrt) + per-language server tabs.
   const languageBlocks = extractElements(html, ['div', 'section', 'ul'])
     .filter(node => /(?:^|\s)(?:lrt|language-block|lang-opt)(?:\s|$)/i.test(node.attrs.class || '')
@@ -368,7 +452,33 @@ export function parsePlayerServers(html, base = '') {
       if (spare[cursor]) { server.originalUrl = spare[cursor++]; seen.add(server.originalUrl); }
     }
   }
-  return servers;
+
+  // A `player.php?data=` iframe is a language picker, not a single server:
+  // expand its base64 JSON into one playable server per audio language.
+  const expandedServers = [];
+  const finalSeen = new Set();
+  for (const server of servers) {
+    const languages = decodePlayerPhpData(server.originalUrl, base);
+    if (!languages.length) {
+      if (finalSeen.has(server.originalUrl)) continue;
+      finalSeen.add(server.originalUrl);
+      expandedServers.push(server);
+      continue;
+    }
+    for (const entry of languages) {
+      if (finalSeen.has(entry.link)) continue;
+      finalSeen.add(entry.link);
+      expandedServers.push({
+        ...server,
+        language: entry.language,
+        languages: detectedLanguages(entry.language),
+        originalUrl: entry.link,
+        referer: server.referer || server.originalUrl,
+      });
+    }
+  }
+  expandedServers.forEach((server, index) => { server.number = index + 1; });
+  return expandedServers;
 }
 
 function hostLabel(url) {
@@ -389,9 +499,15 @@ export function parseEpisode(html, base = '', slug = '') {
   );
   const descriptionNode = extractElements(html, ['div', 'p'])
     .find(node => /(?:^|\s)(?:description|entry-content|summary)(?:\s|$)/i.test(node.attrs.class || ''));
-  const title = titleFromHtml(html, slug);
-  const seasonEpisode = title.match(/\b(\d{1,2})\s*x\s*(\d{1,3})\b/i)
-    || slug.match(/\b(\d{1,2})x(\d{1,3})(?:\/|$)/i);
+  const text = cleanText(html);
+  const title = titleFromHtml(html, slug, text);
+  const seriesHeading = extractElements(html, ['h1', 'h2'])
+    .find(node => /(?:^|\s)entry-title(?:\s|$)/i.test(node.attrs.class || '') || node.tag === 'h1');
+  const headingTitle = cleanText(seriesHeading?.text || '');
+  const caption = text.match(/Season\s*(\d+)\s*Episode\s*(\d+)\s*[-–—]\s*([^|]{2,120})/i);
+  const seasonEpisode = caption ? [null, caption[1], caption[2]]
+    : title.match(/\b(\d{1,2})\s*x\s*(\d{1,3})\b/i)
+      || slug.match(/\b(\d{1,2})x(\d{1,3})(?:\/|$)/i);
   const navBlock = extractElements(html, '*')
     .find(node => /(?:^|\s)epsdsnv(?:\s|$)/i.test(node.attrs.class || ''))?.html || '';
   const navLinks = extractLinks(navBlock, base);
@@ -402,12 +518,12 @@ export function parseEpisode(html, base = '', slug = '') {
   const downloads = [...parseModalDownloads(html, base), ...parseDownloadAnchors(html, base)]
     .filter((item, index, list) => list.findIndex(other => other.url === item.url) === index);
 
-  const text = cleanText(html);
   return {
     slug,
     url: slug ? `${base}/episode/${slug}/` : null,
     title,
-    seriesTitle: title.replace(/\s*\d{1,2}\s*x\s*\d{1,3}\s*$/i, '').trim(),
+    seriesTitle: (headingTitle && headingTitle !== title && !/\d{1,2}\s*x\s*\d{1,3}/i.test(headingTitle)
+      ? headingTitle : title.replace(/\s*\d{1,2}\s*x\s*\d{1,3}\s*$/i, '')).trim(),
     seasonNumber: seasonEpisode ? Number(seasonEpisode[1]) : null,
     episodeNumber: seasonEpisode ? Number(seasonEpisode[2]) : null,
     image: poster.src,

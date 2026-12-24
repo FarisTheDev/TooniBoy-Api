@@ -47,6 +47,56 @@ var envBool = (name, fallback = false) => {
   return /^(?:1|true|yes|on)$/i.test(process.env[name]);
 };
 var BASE_URL = (process.env.BASE_URL || "https://tooniboy.xyz").replace(/\/+$/, "");
+var SITES = Object.freeze({
+  tooniboy: {
+    id: "tooniboy",
+    name: "Tooniboy",
+    baseUrl: "https://tooniboy.xyz",
+    aliases: ["tooniboy", "tooniboy.xyz"],
+    homePath: "/home",
+    homeFallbackPath: "/",
+    searchPath: (query, page = 1) => page > 1 ? `/s?q=${encodeURIComponent(query)}&page=${page}` : `/s?q=${encodeURIComponent(query)}`,
+    titleSuffix: /(?:\||–|—|-)\s*(?:tooniboy|toonstream).*$/i
+  },
+  animesalt: {
+    id: "animesalt",
+    name: "Anime Salt",
+    baseUrl: "https://animesalt.cx",
+    aliases: ["animesalt", "animesalt.cx", "www.animesalt.cx"],
+    homePath: "/",
+    homeFallbackPath: "/",
+    searchPath: (query, page = 1) => `/?s=${encodeURIComponent(query)}${page > 1 ? `&paged=${page}` : ""}`,
+    titleSuffix: /(?:\||–|—|-)\s*anime\s*salt.*$/i
+  }
+});
+var DEFAULT_SITE = (() => {
+  const match = Object.values(SITES).find((site) => site.baseUrl === BASE_URL || site.aliases.some((alias) => alias === BASE_URL.replace(/^https?:\/\//i, "").replace(/\/+$/, "")));
+  return match?.id || "tooniboy";
+})();
+function resolveSite(input = "", fallback = DEFAULT_SITE) {
+  const raw = String(input || "").trim().toLowerCase().replace(/\/+$/, "");
+  if (!raw) return { ...SITES[fallback] || SITES.tooniboy, baseUrl: BASE_URL };
+  const normalized = raw.replace(/^https?:\/\//, "").replace(/^www\./, "").split(/[/?#]/)[0];
+  for (const site of Object.values(SITES)) {
+    if (site.id === normalized || site.aliases.some((alias) => alias.replace(/^www\./, "") === normalized)) {
+      return { ...site, baseUrl: site.id === "tooniboy" ? BASE_URL : site.baseUrl };
+    }
+  }
+  if (/^(?:\d{1,3}(?:\.\d{1,3}){3}|localhost|\[::1\]|(?:[\w-]+\.)+[a-z]{2,})(?::\d+)?$/.test(normalized)) {
+    const baseUrl = (/^https?:\/\//i.test(raw) ? raw : `https://${normalized}`).replace(/\/+$/, "");
+    return {
+      id: normalized,
+      name: normalized,
+      baseUrl,
+      aliases: [normalized],
+      homePath: "/",
+      homeFallbackPath: "/",
+      searchPath: (query, page = 1) => `/?s=${encodeURIComponent(query)}${page > 1 ? `&paged=${page}` : ""}`,
+      titleSuffix: /(?:\||–|—|-)\s*(?:tooniboy|toonstream|anime\s*salt).*$/i
+    };
+  }
+  return { ...SITES[fallback] || SITES.tooniboy, baseUrl: BASE_URL };
+}
 var HOST = process.env.HOST || "0.0.0.0";
 var PORT = envNum("PORT", 3e3);
 var PUBLIC_URL = (process.env.PUBLIC_URL || "").replace(/\/+$/, "");
@@ -142,6 +192,7 @@ var import_node_url = require("node:url");
 var import_node_path2 = require("node:path");
 
 // src/http.js
+var import_node_child_process = require("node:child_process");
 var import_promises = require("node:dns/promises");
 var import_node_net = require("node:net");
 var BROWSER_HEADERS = {
@@ -332,6 +383,89 @@ async function solveWithFlareSolverr(targetUrl) {
     return null;
   }
 }
+var CURL_FALLBACK = process.env.CURL_FALLBACK !== "0";
+function curlReplay(url, headers, timeoutMs = TIMEOUT_MS, { method = "GET", body = void 0 } = {}) {
+  if (!CURL_FALLBACK) return Promise.resolve(null);
+  const args = [
+    "-sS",
+    "-i",
+    "--compressed",
+    "--max-redirs",
+    "0",
+    "--max-time",
+    String(Math.max(2, Math.ceil(timeoutMs / 1e3)))
+  ];
+  if (method === "POST" && body != null) args.push("-X", "POST", "--data", String(body));
+  for (const [key, value] of Object.entries(headers || {})) {
+    if (/^(?:accept-encoding|host|connection|content-length|transfer-encoding)$/i.test(key)) continue;
+    args.push("-H", `${key}: ${value}`);
+  }
+  args.push(url);
+  return new Promise((resolve2) => {
+    (0, import_node_child_process.execFile)(
+      "curl",
+      args,
+      { encoding: "buffer", maxBuffer: 12 * 1024 * 1024, timeout: timeoutMs + 2e3 },
+      (err, stdout) => {
+        if (err || !stdout) {
+          resolve2(null);
+          return;
+        }
+        const raw = Buffer.from(stdout);
+        const crlf = raw.indexOf("\r\n\r\n");
+        const lf = raw.indexOf("\n\n");
+        const sep = crlf >= 0 ? crlf : lf;
+        if (sep < 0) {
+          resolve2(null);
+          return;
+        }
+        const head = raw.subarray(0, sep).toString("utf8");
+        const body2 = raw.subarray(sep + (crlf >= 0 ? 4 : 2));
+        const lines = head.split(/\r?\n/);
+        const status = Number(lines[0]?.match(/^HTTP\/\S+\s+(\d{3})/)?.[1] || 0);
+        if (!status) {
+          resolve2(null);
+          return;
+        }
+        const responseHeaders = new Headers();
+        const setCookies = [];
+        for (const line of lines.slice(1)) {
+          const idx = line.indexOf(":");
+          if (idx <= 0) continue;
+          const key = line.slice(0, idx).trim();
+          const value = line.slice(idx + 1).trim();
+          try {
+            responseHeaders.append(key, value);
+          } catch {
+          }
+          if (key.toLowerCase() === "set-cookie") setCookies.push(value);
+        }
+        const contentType = responseHeaders.get("content-type") || "";
+        const blocked = classifyUpstreamBlock(status, contentType, body2.subarray(0, 8192).toString("utf8"), responseHeaders);
+        resolve2({
+          ok: status >= 200 && status < 300,
+          status,
+          blocked,
+          setCookies,
+          headers: responseHeaders,
+          finalUrl: url,
+          contentType,
+          buffer: () => body2,
+          text: () => body2.toString("utf8"),
+          json: () => {
+            try {
+              return JSON.parse(body2.toString("utf8"));
+            } catch {
+              return null;
+            }
+          },
+          error: null,
+          via: "curl"
+        });
+      }
+    );
+  });
+}
 async function fetchWithWalls(url, {
   headers = {},
   referer = null,
@@ -345,7 +479,9 @@ async function fetchWithWalls(url, {
   allowPrivate = false,
   flaresolverr = Boolean(FLARESOLVERR_URL),
   uaSeed = 0,
-  ua = ""
+  ua = "",
+  method = "GET",
+  body = void 0
 } = {}) {
   let current = url;
   let activeHeaders = headers;
@@ -376,7 +512,8 @@ async function fetchWithWalls(url, {
       try {
         await ensureProxy();
         const options = {
-          method: "GET",
+          method,
+          ...body != null ? { body } : {},
           headers: requestHeaders,
           redirect: "manual",
           signal: AbortSignal.timeout(timeoutMs)
@@ -435,6 +572,13 @@ async function fetchWithWalls(url, {
           },
           error: null
         };
+        if (blocked && attempt === retries) {
+          const replayed = await curlReplay(target.toString(), requestHeaders, timeoutMs, { method, body });
+          if (replayed && !replayed.blocked) {
+            cookieJar?.absorb(replayed.setCookies, replayed.finalUrl);
+            return replayed;
+          }
+        }
         if (blocked && flaresolverr && attempt === retries) {
           const solved = await solveWithFlareSolverr(target.toString());
           if (solved) {
@@ -487,17 +631,17 @@ async function fetchWithWalls(url, {
     error: lastError || "request failed"
   };
 }
-function fetchSitePage(pathOrUrl, { cookieJar, referer, timeoutMs = TIMEOUT_MS } = {}) {
-  const url = /^https?:\/\//i.test(pathOrUrl) ? pathOrUrl : `${BASE_URL}${pathOrUrl.startsWith("/") ? "" : "/"}${pathOrUrl}`;
+function fetchSitePage(pathOrUrl, { cookieJar, referer, timeoutMs = TIMEOUT_MS, baseUrl = BASE_URL } = {}) {
+  const url = /^https?:\/\//i.test(pathOrUrl) ? pathOrUrl : `${baseUrl}${pathOrUrl.startsWith("/") ? "" : "/"}${pathOrUrl}`;
   let allowPrivate = false;
   try {
-    const host = new URL(BASE_URL).hostname;
+    const host = new URL(baseUrl).hostname;
     allowPrivate = host === "localhost" || host === "127.0.0.1" || host === "[::1]";
   } catch {
   }
   return fetchWithWalls(url, {
     cookieJar,
-    referer: referer || `${BASE_URL}/`,
+    referer: referer || `${baseUrl}/`,
     timeoutMs,
     allowPrivate
   });
@@ -790,7 +934,9 @@ function parseAttributes(openTag) {
   const attrRe = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
   let match;
   while ((match = attrRe.exec(body)) !== null) {
-    attrs[match[1].toLowerCase()] = decodeHtml(match[2] ?? match[3] ?? match[4] ?? "");
+    const value = decodeHtml(match[2] ?? match[3] ?? match[4] ?? "");
+    const key = match[1].toLowerCase();
+    attrs[key] = key === "href" ? value.replace(/\s+[a-z][\w-]*\s*=\s*$/i, "").trim() : value;
   }
   return attrs;
 }
@@ -900,6 +1046,7 @@ function extractElements(html2, tags = null, options = {}) {
       html: source.slice(node.start, node.end),
       innerHtml: source.slice(node.openEnd, node.closeStart),
       start: node.start,
+      end: node.end,
       ancestors
     };
   });
@@ -909,7 +1056,7 @@ function extractLinks(html2, base = "") {
   for (const match of String(html2 ?? "").matchAll(/<a\b[^>]*>([\s\S]*?)<\/a\s*>/gi)) {
     const openEnd = match[0].indexOf(">") + 1;
     const attrs = parseAttributes(match[0].slice(0, openEnd));
-    const href = attrs.href ? decodeHtml(attrs.href) : "";
+    const href = attrs.href ? decodeHtml(attrs.href).replace(/\s+[a-z][\w-]*\s*=\s*$/i, "").trim() : "";
     const title = cleanText(match[1]) || attrs.title || attrs["aria-label"] || "";
     if (!href || /^\s*(?:#|javascript:)/i.test(href)) continue;
     links.push({
@@ -962,9 +1109,11 @@ function parseMediaItem(html2, base = "") {
   const imageSrc = imageNode && (imageNode.attrs["data-lazy-src"] || imageNode.attrs["data-src"] || imageNode.attrs["data-original"] || imageNode.attrs.src);
   const rating = cleanText(html2).match(/(?:TMDB|IMDb)\s*([\d.]+)/i)?.[1] ?? cleanText(html2).match(/\b([\d.]+)\s*(?:TMDB|IMDb)\b/i)?.[1] ?? null;
   const url = link.href.startsWith("/") && base ? absolutizeUrl(link.href, base) : link.href;
+  const headingTitle = cleanText(extractElements(html2, ["h1", "h2", "h3", "h4"])[0]?.text || "");
+  const altTitle = cleanText(imageNode?.attrs.alt || "").replace(/^image\s+/i, "");
   return {
     id: id || link.href.replace(/\/+$/, "").split("/").pop() || null,
-    title: cleanText(link.title) || imageNode?.attrs.alt || "",
+    title: cleanText(link.title) || headingTitle || altTitle || "",
     image: normalizeImage(imageSrc ? absolutizeUrl(imageSrc, base) : null),
     imageAlt: imageNode?.attrs.alt || "",
     rating,
@@ -1030,6 +1179,53 @@ function scrapeMediaList(html2, containerId = null, base = "") {
     const key = item?.url || `${item?.title}|${item?.image}`;
     if (!item?.title || !item.url || seen.has(key)) continue;
     seen.add(key);
+    items.push(item);
+  }
+  return items;
+}
+function scrapeChartItems(html2, base = "") {
+  const nodes = extractElements(html2, ["div", "li"]).filter((node) => /(?:^|\s)chart-item(?:\s|$)/i.test(node.attrs.class || "") && /<a\b/i.test(node.html));
+  const items = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const node of nodes) {
+    const link = extractLinks(node.html, base).find((item) => /\/(?:series|movies|episode)\//i.test(item.href));
+    const titleNode = extractElements(node.html, ["div", "h2", "h3", "h4"]).find((child) => /(?:^|\s)chart-title(?:\s|$)/i.test(child.attrs.class || ""));
+    const imageNode = extractElements(node.html, "img").find((child) => {
+      const src = child.attrs["data-src"] || child.attrs["data-lazy-src"] || child.attrs.src;
+      return src && !/^data:image\//i.test(src);
+    });
+    const title = cleanText(titleNode?.text || link?.title || "") || cleanText(imageNode?.attrs.alt || "").replace(/^image\s+/i, "");
+    const url = link ? link.href.startsWith("/") && base ? absolutizeUrl(link.href, base) : link.href : null;
+    if (!title || !url || seen.has(url)) continue;
+    seen.add(url);
+    const rawImage = imageNode && (imageNode.attrs["data-src"] || imageNode.attrs["data-lazy-src"] || imageNode.attrs.src);
+    items.push({
+      id: url.replace(/\/+$/, "").split("/").pop() || null,
+      title,
+      image: normalizeImage(rawImage ? absolutizeUrl(rawImage, base) : null),
+      imageAlt: imageNode?.attrs.alt || "",
+      rating: null,
+      url,
+      categories: [],
+      tags: [],
+      cast: [],
+      directors: [],
+      countries: [],
+      year: null,
+      contentType: /\/movies\//i.test(url) ? "movie" : "series"
+    });
+  }
+  return items;
+}
+function scrapeSlideArticles(html2, base = "") {
+  const slides = extractElements(html2, "*").filter((node) => /(?:^|\s)swiper-slide(?:\s|$)/i.test(node.attrs.class || "") && /<article\b/i.test(node.html));
+  const items = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const slide of slides) {
+    const article = extractElements(slide.html, "article")[0];
+    const item = parseMediaItem(article?.html || slide.html, base);
+    if (!item?.title || !item.url || seen.has(item.url)) continue;
+    seen.add(item.url);
     items.push(item);
   }
   return items;
@@ -1135,9 +1331,51 @@ var STREAM_HINT_RE = /(?:manifest|hls|playlist|\.m3u8)/i;
 var PLACEHOLDER_MEDIA_RE = /(?:example\.com|\.js(?:$|[?#])|\.css(?:$|[?#])|google-analytics|doubleclick)/i;
 var DEAD_PAGE_RE = /video (?:is )?(?:unavailable|expired|removed|deleted)|no longer here|may have expired|(?:domain|site|video)[\s\S]{0,80}for sale|has been (?:deleted|removed)|content (?:deleted|unavailable)|file (?:was )?(?:deleted|removed)/i;
 var IFRAME_SRC_ATTRS = ["src", "data-src", "data-lazy-src", "data-embed", "data-original", "data-url"];
-var PLAYER_API_KEYS = ["streamingurl", "video_url", "videourl", "stream_url", "streamurl", "file", "url", "src", "source", "hls", "m3u8", "playlist"];
+var PLAYER_API_KEYS = [
+  "streamingurl",
+  "video_url",
+  "videourl",
+  "stream_url",
+  "streamurl",
+  "file",
+  "url",
+  "src",
+  "source",
+  "hls",
+  "m3u8",
+  "playlist",
+  "videosource",
+  "downloadlinks",
+  "videosources"
+];
 function looksLikeMedia(url) {
   return MEDIA_URL_RE.test(String(url ?? ""));
+}
+function decodePlayerPhpData(url, base = "") {
+  try {
+    const parsed = new URL(url, base || void 0);
+    if (!/\/player\.php$/i.test(parsed.pathname)) return [];
+    let raw = parsed.searchParams.get("data") || "";
+    if (!raw) return [];
+    if (/%[0-9a-f]{2}/i.test(raw)) {
+      try {
+        raw = decodeURIComponent(raw);
+      } catch {
+      }
+    }
+    const json2 = JSON.parse(Buffer.from(raw, "base64").toString("utf8"));
+    const entries = Array.isArray(json2) ? json2 : Array.isArray(json2?.links) ? json2.links : Array.isArray(json2?.sources) ? json2.sources : [];
+    return entries.map((entry) => {
+      if (typeof entry === "string") {
+        const link2 = absolutizeUrl(entry, parsed.origin);
+        return link2 ? { language: "Default", link: link2 } : null;
+      }
+      const link = absolutizeUrl(entry?.link || entry?.url || entry?.src || "", parsed.origin);
+      return link ? { language: cleanText(entry?.language || entry?.label || "") || "Default", link } : null;
+    }).filter(Boolean);
+  } catch {
+    return [];
+  }
 }
 function extractIframeUrls(html2, pageUrl = "") {
   const out = [];
@@ -1234,7 +1472,6 @@ function extractScriptRedirect(html2, pageUrl = "") {
   const source = String(html2 ?? "").replace(/\\+\//g, "/");
   const patterns = [
     /(?:window\.|document\.)?location\.(?:href\s*=\s*|replace\(\s*|assign\(\s*)["']([^"']{4,2000})["']/i,
-    /(?:window\.|document\.)?location\s*=\s*["']([^"']{4,2000})["']/i,
     /<meta[^>]+http-equiv\s*=\s*["']?refresh["']?[^>]*content\s*=\s*["'][^"']*url\s*=\s*([^"'>]+)["']/i
   ];
   for (const pattern of patterns) {
@@ -1294,6 +1531,51 @@ async function probePlayerApi(html2, pageUrl, { timeoutMs = 6e3, headers = {} } 
     if (!res.ok) return null;
     const urls = mediaUrlsFromJson(res.json(), pageUrl);
     return urls[0] ? { url: urls[0], endpoint } : null;
+  } catch {
+    return null;
+  }
+}
+async function probeRavokApi(html2, pageUrl, { referer = "", timeoutMs = 6e3, headers = {} } = {}) {
+  const source = String(html2 ?? "");
+  const idMatch = source.match(/\bVPlayer\s*\(\s*["']([a-zA-Z0-9_-]{8,})["']/);
+  if (!idMatch) return null;
+  if (!/\/player\/index\.php\?data=/i.test(source) && !/\/player\/assets\/scripts\.php/i.test(source) && !/ravok\.buzz/i.test(pageUrl)) return null;
+  let endpoint, id;
+  try {
+    id = idMatch[1];
+    endpoint = absolutizeUrl(`/player/index.php?data=${encodeURIComponent(id)}&do=getVideo`, pageUrl);
+    if (new URL(endpoint).host !== new URL(pageUrl).host) return null;
+  } catch {
+    return null;
+  }
+  const form = new URLSearchParams({ hash: id, r: referer || pageUrl }).toString();
+  try {
+    const res = await fetchWithWalls(endpoint, {
+      method: "POST",
+      body: form,
+      referer: pageUrl,
+      headers: {
+        ...headers,
+        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+        Accept: "application/json, text/javascript, */*; q=0.01",
+        "X-Requested-With": "XMLHttpRequest"
+      },
+      timeoutMs,
+      retries: 0,
+      allowPrivate: /^https?:\/\/(?:localhost|127\.0\.0\.1)/i.test(pageUrl)
+    });
+    if (!res.ok) return null;
+    let payload = res.json();
+    if (typeof payload === "string") {
+      try {
+        payload = JSON.parse(payload);
+      } catch {
+        return null;
+      }
+    }
+    const urls = mediaUrlsFromJson(payload, pageUrl);
+    const media = urls.find((url) => looksLikeMedia(url) || STREAM_HINT_RE.test(url)) || urls[0];
+    return media ? { url: media, endpoint } : null;
   } catch {
     return null;
   }
@@ -1363,13 +1645,22 @@ ${unpacked}` : html2, current)) {
         if (!collected.includes(url)) collected.push(url);
       }
     }
-    const iframeSrc = extractIframeUrls(html2, current)[0] || null;
+    const iframeSrc = extractIframeUrls(html2, current)[0] || decodePlayerPhpData(current)[0]?.link || null;
     if (!collected.length && !iframeSrc) {
       const api = await probePlayerApi(html2, current, {
         timeoutMs: Math.max(1500, fetchTimeoutMs - 1e3),
         headers: buildRequestHeaders({ url: current, referer: hopReferer, dest: "document" })
       });
       if (api?.url) collected.push(api.url);
+      else {
+        const ravok = await probeRavokApi(unpacked ? `${html2}
+${unpacked}` : html2, current, {
+          referer: hopReferer || current,
+          timeoutMs: Math.max(1500, fetchTimeoutMs - 1e3),
+          headers: buildRequestHeaders({ url: current, referer: hopReferer, dest: "document" })
+        });
+        if (ravok?.url) collected.push(ravok.url);
+      }
     }
     const scriptRedirect = !collected.length ? extractScriptRedirect(html2, current) : null;
     if (!iframeSrc && scriptRedirect) {
@@ -1718,10 +2009,14 @@ function firstImage(html2, base = "") {
   const raw = image.attrs["data-lazy-src"] || image.attrs["data-src"] || image.attrs["data-original"] || image.attrs.src;
   return { src: normalizeImage(absolutizeUrl(raw, base)), alt: image.attrs.alt || image.attrs.title || "" };
 }
-function titleFromHtml(html2, slug = "") {
+function titleFromHtml(html2, slug = "", pageText = "") {
   const heading = extractElements(html2, ["h1", "h2"]).find((node) => /(?:^|\s)entry-title(?:\s|$)/i.test(node.attrs.class || "") || node.tag === "h1");
-  const documentTitle = extractElements(html2, "title")[0]?.text || "";
-  const title = cleanText(heading?.text || documentTitle).replace(/\s*[|–—-]\s*(?:tooniboy|toonstream).*$/i, "").trim();
+  const documentTitle = cleanText(extractElements(html2, "title")[0]?.text || "");
+  const suffix = Object.values(SITES).map((site) => site.titleSuffix.source).join("|");
+  const strippedDocTitle = documentTitle.replace(new RegExp(`(?:${suffix})$`, "i"), "").trim();
+  const episodeCaption = (pageText || cleanText(html2)).match(/Season\s*\d+\s*Episode\s*\d+\s*[-–—]\s*([^|]{2,120})/i)?.[1]?.trim();
+  const headingText = cleanText(heading?.text || "");
+  const title = (episodeCaption && strippedDocTitle && strippedDocTitle !== headingText ? strippedDocTitle : headingText || strippedDocTitle).trim();
   return title || cleanText(slug.replace(/-\d{1,2}x\d{1,3}$/i, "").replace(/-/g, " "));
 }
 function iframeSourceAttrs(element) {
@@ -1732,8 +2027,30 @@ function iframeSourceAttrs(element) {
   }
   return "";
 }
+function scrapeSectionRails(html2, base = "") {
+  const headings = extractElements(html2, ["h1", "h2", "h3", "h4"]).filter((node) => /(?:^|\s)section-title(?:\s|$)/i.test(node.attrs.class || "") || /^(?:most-watched|fresh drops|latest episodes?|latest series|latest movies)/i.test(cleanText(node.text)));
+  const rails = [];
+  for (const [index, heading] of headings.entries()) {
+    const next = headings[index + 1];
+    const sectionHtml = html2.slice(heading.end, next?.start ?? Math.min(html2.length, heading.end + 6e4));
+    const items = [
+      ...scrapeChartItems(sectionHtml, base),
+      ...scrapeSlideArticles(sectionHtml, base)
+    ];
+    if (items.length) rails.push({ heading: cleanText(heading.text), items });
+  }
+  return rails;
+}
+function dedupeItems(items) {
+  const seen = /* @__PURE__ */ new Set();
+  return items.filter((item) => {
+    if (!item?.url || seen.has(item.url)) return false;
+    seen.add(item.url);
+    return true;
+  });
+}
 function parseHome(html2, base = "") {
-  return {
+  const result = {
     baseUrl: base,
     latestEpisodes: scrapeNamedMediaList(html2, /^latest\s+episodes?$/i, base),
     latestSeries: scrapeNamedMediaList(html2, /^latest\s+series$/i, base),
@@ -1747,6 +2064,24 @@ function parseHome(html2, base = "") {
     })).filter((item) => item.title),
     media: scrapeMediaList(html2, null, base)
   };
+  if (!result.latestEpisodes.length || !result.latestSeries.length || !result.latestMovies.length) {
+    const rails = scrapeSectionRails(html2, base);
+    const find = (pattern) => rails.find((rail) => pattern.test(rail.heading))?.items || [];
+    if (!result.latestEpisodes.length) result.latestEpisodes = find(/fresh drops|latest episodes?/i);
+    if (!result.latestSeries.length) result.latestSeries = find(/most-watched series|popular series/i);
+    if (!result.latestMovies.length) result.latestMovies = find(/most-watched films|most-watched movies|popular movies|latest movies/i);
+    result.trendingSeries = find(/most-watched series|popular series/i);
+    result.trendingMovies = find(/most-watched films|most-watched movies|popular movies/i);
+  }
+  result.media = dedupeItems([
+    ...result.latestEpisodes,
+    ...result.latestSeries,
+    ...result.latestMovies,
+    ...result.randomSeries,
+    ...result.randomMovies,
+    ...result.media
+  ]);
+  return result;
 }
 function parseSearch(html2, base = "") {
   const scoped = extractElements(html2, "*").some((node) => node.attrs.id === "aa-movies") ? scrapeMediaList(html2, "aa-movies", base) : [];
@@ -1902,6 +2237,30 @@ function parsePlayerServers(html2, base = "") {
   }
   const servers = [];
   const seen = /* @__PURE__ */ new Set();
+  const serverButtons = extractElements(html2, ["div", "button", "a"]).filter((node) => /(?:^|\s)server-btn(?:\s|$)/i.test(node.attrs.class || "") && /changeServer\s*\(\s*(\d+)\s*\)/i.test(node.attrs.onclick || ""));
+  if (serverButtons.length) {
+    for (const button of serverButtons) {
+      const index = Number(button.attrs.onclick.match(/changeServer\s*\(\s*(\d+)\s*\)/i)[1]);
+      const iframe = iframeByPane.get(String(index)) || orderedIframes.find((entry) => entry.paneId === `#options-${index}`);
+      if (!iframe) continue;
+      const info = cleanText(extractElements(button.html, ["div", "span"]).find((node) => /(?:^|\s)server-info(?:\s|$)/i.test(node.attrs.class || ""))?.text || "");
+      const label = cleanText(extractElements(button.html, ["div", "span"]).find((node) => /(?:^|\s)server-name(?:\s|$)/i.test(node.attrs.class || ""))?.text || "");
+      const buttonName = info || label.replace(/server\s*\d+/i, "").trim() || `Server ${index + 1}`;
+      seen.add(iframe.src);
+      servers.push({
+        name: buttonName,
+        language: "Default",
+        languages: [],
+        number: servers.length + 1,
+        paneId: iframe.paneId,
+        isActive: /(?:^|\s)active(?:\s|$)/i.test(button.attrs.class || ""),
+        originalUrl: iframe.src,
+        referer: iframe.src,
+        serverGroup: buttonName,
+        type: "embed"
+      });
+    }
+  }
   const languageBlocks = extractElements(html2, ["div", "section", "ul"]).filter((node) => /(?:^|\s)(?:lrt|language-block|lang-opt)(?:\s|$)/i.test(node.attrs.class || "") && /\/episode\/|options?-\d+|<iframe\b/i.test(node.html));
   const languageBlocksWithIframes = languageBlocks.filter((block) => /<iframe\b/i.test(block.html));
   const activeBlocks = languageBlocksWithIframes.length ? languageBlocksWithIframes : languageBlocks;
@@ -1979,7 +2338,32 @@ function parsePlayerServers(html2, base = "") {
       }
     }
   }
-  return servers;
+  const expandedServers = [];
+  const finalSeen = /* @__PURE__ */ new Set();
+  for (const server of servers) {
+    const languages = decodePlayerPhpData(server.originalUrl, base);
+    if (!languages.length) {
+      if (finalSeen.has(server.originalUrl)) continue;
+      finalSeen.add(server.originalUrl);
+      expandedServers.push(server);
+      continue;
+    }
+    for (const entry of languages) {
+      if (finalSeen.has(entry.link)) continue;
+      finalSeen.add(entry.link);
+      expandedServers.push({
+        ...server,
+        language: entry.language,
+        languages: detectedLanguages(entry.language),
+        originalUrl: entry.link,
+        referer: server.referer || server.originalUrl
+      });
+    }
+  }
+  expandedServers.forEach((server, index) => {
+    server.number = index + 1;
+  });
+  return expandedServers;
 }
 function hostLabel(url) {
   try {
@@ -1996,20 +2380,23 @@ function parseEpisode(html2, base = "", slug = "") {
     base
   );
   const descriptionNode = extractElements(html2, ["div", "p"]).find((node) => /(?:^|\s)(?:description|entry-content|summary)(?:\s|$)/i.test(node.attrs.class || ""));
-  const title = titleFromHtml(html2, slug);
-  const seasonEpisode = title.match(/\b(\d{1,2})\s*x\s*(\d{1,3})\b/i) || slug.match(/\b(\d{1,2})x(\d{1,3})(?:\/|$)/i);
+  const text = cleanText(html2);
+  const title = titleFromHtml(html2, slug, text);
+  const seriesHeading = extractElements(html2, ["h1", "h2"]).find((node) => /(?:^|\s)entry-title(?:\s|$)/i.test(node.attrs.class || "") || node.tag === "h1");
+  const headingTitle = cleanText(seriesHeading?.text || "");
+  const caption = text.match(/Season\s*(\d+)\s*Episode\s*(\d+)\s*[-–—]\s*([^|]{2,120})/i);
+  const seasonEpisode = caption ? [null, caption[1], caption[2]] : title.match(/\b(\d{1,2})\s*x\s*(\d{1,3})\b/i) || slug.match(/\b(\d{1,2})x(\d{1,3})(?:\/|$)/i);
   const navBlock = extractElements(html2, "*").find((node) => /(?:^|\s)epsdsnv(?:\s|$)/i.test(node.attrs.class || ""))?.html || "";
   const navLinks = extractLinks(navBlock, base);
   const episodes = parseEpisodes(html2, base);
   const currentIndex = episodes.findIndex((item) => item.url === `${base}/episode/${slug}/` || item.url.includes(slug));
   const servers = parsePlayerServers(html2, base);
   const downloads = [...parseModalDownloads(html2, base), ...parseDownloadAnchors(html2, base)].filter((item, index, list) => list.findIndex((other) => other.url === item.url) === index);
-  const text = cleanText(html2);
   return {
     slug,
     url: slug ? `${base}/episode/${slug}/` : null,
     title,
-    seriesTitle: title.replace(/\s*\d{1,2}\s*x\s*\d{1,3}\s*$/i, "").trim(),
+    seriesTitle: (headingTitle && headingTitle !== title && !/\d{1,2}\s*x\s*\d{1,3}/i.test(headingTitle) ? headingTitle : title.replace(/\s*\d{1,2}\s*x\s*\d{1,3}\s*$/i, "")).trim(),
     seasonNumber: seasonEpisode ? Number(seasonEpisode[1]) : null,
     episodeNumber: seasonEpisode ? Number(seasonEpisode[2]) : null,
     image: poster.src,
@@ -2072,8 +2459,10 @@ async function mapWithConcurrency(items, limit, fn) {
   return results;
 }
 var TooniboyScraper = class {
-  constructor({ baseUrl = BASE_URL, cacheTtlMs = CACHE_TTL_MS, concurrency = RESOLVE_CONCURRENCY, deadHosts = null } = {}) {
-    this.baseUrl = baseUrl.replace(/\/+$/, "");
+  constructor({ baseUrl = BASE_URL, site = "", cacheTtlMs = CACHE_TTL_MS, concurrency = RESOLVE_CONCURRENCY, deadHosts = null } = {}) {
+    const profile = resolveSite(site || baseUrl);
+    this.site = profile;
+    this.baseUrl = String(site ? profile.baseUrl : baseUrl).replace(/\/+$/, "");
     this.cookieJar = new CookieJar();
     this.cache = new TtlCache({ ttlMs: cacheTtlMs });
     this.concurrency = concurrency;
@@ -2120,7 +2509,12 @@ var TooniboyScraper = class {
       const hit = this.cache.get(url);
       if (hit) return { html: hit, url, cached: true };
     }
-    const res = await fetchSitePage(url, { cookieJar: this.cookieJar, timeoutMs });
+    const res = await fetchSitePage(url, {
+      cookieJar: this.cookieJar,
+      referer: `${this.baseUrl}/`,
+      baseUrl: this.baseUrl,
+      timeoutMs
+    });
     if (!res.ok) {
       const err = new Error(`HTTP ${res.status || 0} fetching ${url}${res.blocked ? ` (${res.blocked})` : ""}`);
       err.status = res.status;
@@ -2131,18 +2525,18 @@ var TooniboyScraper = class {
     if (cache) this.cache.set(url, html2);
     return { html: html2, url: res.finalUrl || url, cached: false };
   }
-  /** The theme renders rails and schedule on /home; / is the SEO landing page. */
+  /** The theme renders rails and schedule on /home; some sites put them on /. */
   async getHome() {
     let page;
     try {
-      page = await this.getHtml("/home");
+      page = await this.getHtml(this.site.homePath || "/home");
     } catch {
-      page = await this.getHtml("/");
+      page = await this.getHtml(this.site.homeFallbackPath || "/");
     }
     return { url: page.url, ...parseHome(page.html, this.baseUrl) };
   }
   async search(query, page = 1) {
-    const path = page > 1 ? `/s?q=${encodeURIComponent(query)}&page=${page}` : `/s?q=${encodeURIComponent(query)}`;
+    const path = this.site.searchPath ? this.site.searchPath(query, page) : page > 1 ? `/s?q=${encodeURIComponent(query)}&page=${page}` : `/s?q=${encodeURIComponent(query)}`;
     const { html: html2 } = await this.getHtml(path);
     return { query, ...parseSearch(html2, this.baseUrl) };
   }
@@ -2211,7 +2605,7 @@ var TooniboyScraper = class {
     });
     const resolved = await mapWithConcurrency(unique, this.concurrency, async (server) => {
       const result = await resolveEmbed(server.originalUrl, {
-        referer: episode.url || `${this.baseUrl}/`,
+        referer: server.referer || episode.url || `${this.baseUrl}/`,
         cookie,
         timeoutMs,
         allowPrivate: this.allowPrivate(server.originalUrl)
@@ -2236,7 +2630,7 @@ var TooniboyScraper = class {
       const playUrl = apiBase ? `${apiBase}/player?url=${encodeURIComponent(server.originalUrl)}` : `/player?url=${encodeURIComponent(server.originalUrl)}`;
       const embedUrl = apiBase ? `${apiBase}/player/embed?url=${encodeURIComponent(server.originalUrl)}` : `/player/embed?url=${encodeURIComponent(server.originalUrl)}`;
       const working = result.status === "resolved";
-      const embeddable = working || result.status !== "dead" && result.status !== "unreachable" && !!result.iframeSrc;
+      const embeddable = working || result.status !== "dead" && result.status !== "unreachable" && (!!result.iframeSrc || server.type === "embed" && result.ok);
       const hostScore = this.hostScore(server.originalUrl);
       return {
         index: index + 1,
@@ -2509,6 +2903,19 @@ function errorPlayerHtml(message) {
 
 // src/server.js
 var scraper = new TooniboyScraper();
+var scrapers = /* @__PURE__ */ new Map([[scraper.baseUrl, scraper]]);
+function scraperFor(url, req = {}) {
+  const selector = param(url, "site") || req.headers["x-site"] || "";
+  if (!selector) return scraper;
+  const site = resolveSite(selector);
+  if (site.baseUrl === scraper.baseUrl) return scraper;
+  let instance = scrapers.get(site.baseUrl);
+  if (!instance) {
+    instance = new TooniboyScraper({ site: site.baseUrl, baseUrl: site.baseUrl });
+    scrapers.set(site.baseUrl, instance);
+  }
+  return instance;
+}
 var json = (res, data, status = 200, extraHeaders = {}) => {
   const body = JSON.stringify(data);
   res.writeHead(status, {
@@ -2599,6 +3006,12 @@ async function handleRequest(req, res) {
     ok(res, {
       name: "TooniBoy-Api",
       baseUrl: scraper.baseUrl,
+      sites: Object.values(SITES).map((site) => ({
+        id: site.id,
+        name: site.name,
+        baseUrl: site.id === "tooniboy" ? BASE_URL : site.baseUrl,
+        selector: `?site=${site.id}`
+      })),
       status: "ok",
       endpoints: [
         "/home",
@@ -2620,8 +3033,9 @@ async function handleRequest(req, res) {
     return;
   }
   try {
+    const sc = scraperFor(url, req);
     if (path === "/home") {
-      ok(res, await scraper.getHome());
+      ok(res, await sc.getHome());
       return;
     }
     if (path === "/search") {
@@ -2630,23 +3044,23 @@ async function handleRequest(req, res) {
         fail(res, 400, 'Parameter "q" is required.');
         return;
       }
-      ok(res, await scraper.search(q, Number(param(url, "page", "1")) || 1));
+      ok(res, await sc.search(q, Number(param(url, "page", "1")) || 1));
       return;
     }
     let m = path.match(/^\/series\/([^/]+)\/season\/(\d+)$/);
     if (m) {
-      ok(res, { slug: m[1], season: Number(m[2]), episodes: await scraper.getSeasonEpisodes(m[1], m[2]) });
+      ok(res, { slug: m[1], season: Number(m[2]), episodes: await sc.getSeasonEpisodes(m[1], m[2]) });
       return;
     }
     m = path.match(/^\/series\/([^/]+)$/);
     if (m) {
-      ok(res, await scraper.getSeries(m[1]));
+      ok(res, await sc.getSeries(m[1]));
       return;
     }
     m = path.match(/^\/episode\/([^/]+)$/);
     if (m) {
       const resolve2 = param(url, "resolve", "1") !== "0";
-      const data = await scraper.getEpisode(m[1], {
+      const data = await sc.getEpisode(m[1], {
         resolve: resolve2,
         apiBase,
         cookie: param(url, "cookie") || void 0
@@ -2655,20 +3069,20 @@ async function handleRequest(req, res) {
       return;
     }
     if (path === "/catalog") {
-      ok(res, await scraper.getCatalog(Number(param(url, "page", "1")) || 1));
+      ok(res, await sc.getCatalog(Number(param(url, "page", "1")) || 1));
       return;
     }
     if (path.startsWith("/category/")) {
-      ok(res, await scraper.getCategory(path.slice("/category/".length), Number(param(url, "page", "1")) || 1));
+      ok(res, await sc.getCategory(path.slice("/category/".length), Number(param(url, "page", "1")) || 1));
       return;
     }
     m = path.match(/^\/letter\/([^/]+)$/);
     if (m) {
-      ok(res, await scraper.getLetter(m[1], Number(param(url, "page", "1")) || 1));
+      ok(res, await sc.getLetter(m[1], Number(param(url, "page", "1")) || 1));
       return;
     }
     if (path === "/movies") {
-      ok(res, await scraper.getMovies(Number(param(url, "page", "1")) || 1));
+      ok(res, await sc.getMovies(Number(param(url, "page", "1")) || 1));
       return;
     }
     if (path === "/embed") {
@@ -2677,7 +3091,7 @@ async function handleRequest(req, res) {
         fail(res, 400, 'Parameter "url" is required.');
         return;
       }
-      const result = await scraper.resolveLink(target, {
+      const result = await sc.resolveLink(target, {
         referer: param(url, "referer") || void 0,
         cookie: param(url, "cookie") || void 0,
         ua: param(url, "ua") || void 0
@@ -2709,7 +3123,7 @@ async function handleRequest(req, res) {
         range: req.headers.range || "",
         inboundCookie: req.headers.cookie || "",
         ua: param(url, "ua") || req.headers["user-agent"] || "",
-        allowPrivate: scraper.allowPrivate(target)
+        allowPrivate: sc.allowPrivate(target)
       });
       if (!result.ok) {
         fail(res, result.status, result.body.error || "Stream unavailable", result.body);
@@ -2741,8 +3155,8 @@ async function handleRequest(req, res) {
         return;
       }
       const response = await fetchWithWalls(target, {
-        referer: param(url, "referer") || `${scraper.baseUrl}/`,
-        allowPrivate: scraper.allowPrivate(target)
+        referer: param(url, "referer") || `${sc.baseUrl}/`,
+        allowPrivate: sc.allowPrivate(target)
       });
       if (!response.ok) {
         html(res, errorPlayerHtml(`Upstream HTTP ${response.status} (${response.blocked || "unreachable"})`), 502);
@@ -2758,7 +3172,7 @@ async function handleRequest(req, res) {
       let title = param(url, "title") || "Tooniboy Player";
       let poster = param(url, "poster");
       if (slug) {
-        const episode = await scraper.getEpisode(slug, {
+        const episode = await sc.getEpisode(slug, {
           resolve: true,
           apiBase,
           cookie: param(url, "cookie") || void 0
@@ -2782,8 +3196,8 @@ async function handleRequest(req, res) {
         return;
       }
       const response = await fetchWithWalls(target, {
-        referer: param(url, "referer") || `${scraper.baseUrl}/`,
-        allowPrivate: scraper.allowPrivate(target)
+        referer: param(url, "referer") || `${sc.baseUrl}/`,
+        allowPrivate: sc.allowPrivate(target)
       });
       if (!response.ok) {
         fail(res, 502, `Upstream HTTP ${response.status} (${response.blocked || "unreachable"})`);
