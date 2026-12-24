@@ -1,0 +1,6 @@
+{
+  "generatedAt": null,
+  "generator": "scripts/verify-players.mjs",
+  "note": "Hosts that a real browser could not play. Listed hosts stay selectable but are ranked behind working hosts. Regenerate with `npm run verify:players -- --write-dead`.",
+  "hosts": {}
+}

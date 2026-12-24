@@ -1,0 +1,259 @@
+/**
+ * Zero-dependency HTTP API server for the tooniboy scraper.
+ * Binds to HOST:PORT (0.0.0.0:3000 by default) for local use or live preview.
+ */
+
+import { createServer } from 'node:http';
+import { pathToFileURL } from 'node:url';
+import { HOST, PORT, PUBLIC_URL } from './config.js';
+import { TooniboyScraper } from './scraper.js';
+import { proxyStream } from './stream.js';
+import { embedProxyHtml, errorPlayerHtml, playerHtml, videoPlayerHtml } from './player.js';
+import { fetchWithWalls } from './http.js';
+import { looksLikeMedia } from './embed.js';
+
+const scraper = new TooniboyScraper();
+
+const json = (res, data, status = 200, extraHeaders = {}) => {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Access-Control-Allow-Origin': '*',
+    'Cache-Control': status === 200 ? 'public, max-age=60' : 'no-store',
+    ...extraHeaders,
+  });
+  res.end(body);
+};
+
+const html = (res, body, status = 200) => {
+  res.writeHead(status, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Access-Control-Allow-Origin': '*',
+    'Content-Security-Policy': 'frame-ancestors *',
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+};
+
+const ok = (res, data, stats) => json(res, {
+  success: true,
+  data,
+  ...(stats ? { stats } : {}),
+});
+
+const fail = (res, status, error, extra = {}) => json(res, { success: false, error, ...extra }, status);
+
+function requestBase(req) {
+  if (PUBLIC_URL) return PUBLIC_URL;
+  const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
+  return `${proto}://${req.headers.host || `localhost:${PORT}`}`;
+}
+
+function param(url, name, fallback = '') {
+  return url.searchParams.get(name) ?? fallback;
+}
+
+async function handle(req, res) {
+  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const path = decodeURIComponent(url.pathname).replace(/\/+$/, '') || '/';
+  const apiBase = requestBase(req);
+  const method = req.method || 'GET';
+
+  if (method === 'OPTIONS') {
+    res.writeHead(204, {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET,HEAD,OPTIONS',
+      'Access-Control-Allow-Headers': req.headers['access-control-request-headers'] || '*',
+      'Access-Control-Max-Age': '86400',
+    });
+    res.end();
+    return;
+  }
+  if (method !== 'GET' && method !== 'HEAD') {
+    fail(res, 405, 'Method not allowed. Use GET.');
+    return;
+  }
+
+  if (path === '/' || path === '/health') {
+    ok(res, {
+      name: 'TooniBoy-Api',
+      baseUrl: scraper.baseUrl,
+      status: 'ok',
+      endpoints: [
+        '/home', '/search?q=', '/series/:slug', '/series/:slug/season/:n',
+        '/episode/:slug', '/catalog', '/category/:path', '/letter/:letter',
+        '/movies', '/embed?url=', '/stream?url=', '/player?url=', '/player/embed?url=',
+        '/proxy?url=',
+      ],
+    });
+    return;
+  }
+
+  try {
+    // ---- content endpoints -------------------------------------------------
+    if (path === '/home') {
+      ok(res, await scraper.getHome());
+      return;
+    }
+    if (path === '/search') {
+      const q = param(url, 'q');
+      if (!q) { fail(res, 400, 'Parameter "q" is required.'); return; }
+      ok(res, await scraper.search(q, Number(param(url, 'page', '1')) || 1));
+      return;
+    }
+    let m = path.match(/^\/series\/([^/]+)\/season\/(\d+)$/);
+    if (m) {
+      ok(res, { slug: m[1], season: Number(m[2]), episodes: await scraper.getSeasonEpisodes(m[1], m[2]) });
+      return;
+    }
+    m = path.match(/^\/series\/([^/]+)$/);
+    if (m) {
+      ok(res, await scraper.getSeries(m[1]));
+      return;
+    }
+    m = path.match(/^\/episode\/([^/]+)$/);
+    if (m) {
+      const resolve = param(url, 'resolve', '1') !== '0';
+      const data = await scraper.getEpisode(m[1], { resolve, apiBase });
+      ok(res, data, data.stats);
+      return;
+    }
+    if (path === '/catalog') {
+      ok(res, await scraper.getCatalog(Number(param(url, 'page', '1')) || 1));
+      return;
+    }
+    if (path.startsWith('/category/')) {
+      ok(res, await scraper.getCategory(path.slice('/category/'.length), Number(param(url, 'page', '1')) || 1));
+      return;
+    }
+    m = path.match(/^\/letter\/([^/]+)$/);
+    if (m) {
+      ok(res, await scraper.getLetter(m[1], Number(param(url, 'page', '1')) || 1));
+      return;
+    }
+    if (path === '/movies') {
+      ok(res, await scraper.getMovies(Number(param(url, 'page', '1')) || 1));
+      return;
+    }
+
+    // ---- playback endpoints ------------------------------------------------
+    if (path === '/embed') {
+      const target = param(url, 'url');
+      if (!target) { fail(res, 400, 'Parameter "url" is required.'); return; }
+      const result = await scraper.resolveLink(target, {
+        referer: param(url, 'referer') || undefined,
+      });
+      if (param(url, 'json') === '1') {
+        ok(res, {
+          ...result,
+          streamUrl: result.videoUrl
+            ? `${apiBase}/stream?url=${encodeURIComponent(result.videoUrl)}&referer=${encodeURIComponent(result.iframeSrc || target)}`
+            : null,
+          playUrl: `${apiBase}/player?url=${encodeURIComponent(target)}`,
+          embedUrl: `${apiBase}/player/embed?url=${encodeURIComponent(target)}`,
+        });
+      } else {
+        res.writeHead(302, { Location: result.redirectTarget, 'Access-Control-Allow-Origin': '*' });
+        res.end();
+      }
+      return;
+    }
+
+    if (path === '/stream') {
+      const target = param(url, 'url');
+      if (!target) { fail(res, 400, 'Parameter "url" is required.'); return; }
+      const result = await proxyStream(target, {
+        base: apiBase,
+        referer: param(url, 'referer'),
+        cookie: param(url, 'cookie'),
+        range: req.headers.range || '',
+        inboundCookie: req.headers.cookie || '',
+        allowPrivate: scraper.allowPrivate(target),
+      });
+      if (!result.ok) { fail(res, result.status, result.body.error || 'Stream unavailable', result.body); return; }
+      const headers = { ...result.headers, 'Content-Length': Buffer.byteLength(result.body) };
+      res.writeHead(result.status, headers);
+      if (method === 'HEAD') res.end();
+      else res.end(result.body);
+      return;
+    }
+
+    if (path === '/player/embed') {
+      const target = param(url, 'url');
+      if (!target) { html(res, errorPlayerHtml('Missing url parameter'), 400); return; }
+      if (!/^https?:\/\//i.test(target)) { html(res, errorPlayerHtml('Invalid url parameter'), 400); return; }
+      if (looksLikeMedia(target)) {
+        html(res, videoPlayerHtml({
+          videoUrl: target, apiBase, referer: param(url, 'referer'), title: param(url, 'title'),
+        }));
+        return;
+      }
+      const response = await fetchWithWalls(target, {
+        referer: param(url, 'referer') || `${scraper.baseUrl}/`,
+        allowPrivate: scraper.allowPrivate(target),
+      });
+      if (!response.ok) { html(res, errorPlayerHtml(`Upstream HTTP ${response.status} (${response.blocked || 'unreachable'})`), 502); return; }
+      html(res, embedProxyHtml(response.text(), response.finalUrl || target, { apiBase }));
+      return;
+    }
+
+    if (path === '/player') {
+      const slug = param(url, 'slug');
+      const target = param(url, 'url');
+      let servers = [];
+      let title = param(url, 'title') || 'Tooniboy Player';
+      let poster = param(url, 'poster');
+      if (slug) {
+        const episode = await scraper.getEpisode(slug, { resolve: true, apiBase });
+        servers = episode.servers || [];
+        title = param(url, 'title') || episode.title || title;
+        poster = poster || episode.image || '';
+      } else if (param(url, 'servers')) {
+        try { servers = JSON.parse(param(url, 'servers')); } catch { /* ignore */ }
+      }
+      html(res, playerHtml({ servers, url: target, title, poster, apiBase }));
+      return;
+    }
+
+    if (path === '/proxy') {
+      const target = param(url, 'url');
+      if (!target) { fail(res, 400, 'Parameter "url" is required.'); return; }
+      const response = await fetchWithWalls(target, {
+        referer: param(url, 'referer') || `${scraper.baseUrl}/`,
+        allowPrivate: scraper.allowPrivate(target),
+      });
+      if (!response.ok) { fail(res, 502, `Upstream HTTP ${response.status} (${response.blocked || 'unreachable'})`); return; }
+      html(res, embedProxyHtml(response.text(), response.finalUrl || target, { apiBase }));
+      return;
+    }
+
+    fail(res, 404, `Unknown route: ${path}`);
+  } catch (err) {
+    fail(res, err.blocked ? 502 : 500, err.message, {
+      blocked: err.blocked || null,
+      status: err.status || undefined,
+    });
+  }
+}
+
+export function startServer({ host = HOST, port = PORT } = {}) {
+  const server = createServer((req, res) => {
+    handle(req, res).catch(err => {
+      console.error('[server] unhandled:', err);
+      if (!res.headersSent) fail(res, 500, 'Internal error');
+      else res.end();
+    });
+  });
+  return new Promise(resolve => {
+    server.listen(port, host, () => {
+      console.log(`TooniBoy-Api listening on http://${host}:${server.address().port} (upstream: ${scraper.baseUrl})`);
+      resolve(server);
+    });
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  startServer();
+}
