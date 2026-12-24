@@ -75,6 +75,7 @@ jobs:
           git checkout --orphan gh-pages-deploy
           git rm -rf . > /dev/null
           cp -r public/. .
+          rm -rf public
           touch .nojekyll
           git add -A
           git commit -m "chore: publish site [skip ci]"
