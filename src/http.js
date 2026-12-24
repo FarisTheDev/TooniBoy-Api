@@ -36,8 +36,10 @@ let undiciFetch = null;
 let proxyAgent = null;
 let proxyInit = null;
 function ensureProxy() {
-  if (!HTTP_PROXY || proxyInit) return proxyInit;
-  proxyInit = import('undici').then(({ fetch: fetchFn, ProxyAgent }) => {
+  if (!HTTP_PROXY || process.env.VERCEL || proxyInit) return proxyInit;
+  // Computed specifier: optional local-only proxy helper, never bundled/traced by Vercel.
+  const spec = 'undici';
+  proxyInit = import(spec).then(({ fetch: fetchFn, ProxyAgent }) => {
     undiciFetch = fetchFn;
     proxyAgent = new ProxyAgent(HTTP_PROXY);
   }).catch(() => {
