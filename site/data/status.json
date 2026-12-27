@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-26T21:15:29.737Z",
+  "generatedAt": "2026-12-27T03:41:49.148Z",
   "upstream": "https://tooniboy.xyz",
   "node": "v22.24.0",
   "checks": {
@@ -21,11 +21,11 @@
       "status": 200,
       "error": null,
       "servers": 17,
-      "resolved": 6,
+      "resolved": 7,
       "stats": {
         "totalServers": 17,
-        "resolved": 6,
-        "playable": 13,
+        "resolved": 7,
+        "playable": 14,
         "blocked": 1,
         "dead": 0
       }
@@ -33,11 +33,13 @@
     "embed": {
       "ok": true,
       "status": 200,
-      "videoUrl": "https://prx-1590-for.vmptp.online/hls2/03/03182/q22fk8a79p68_n/master.m3u8?t=gk2yLHNYjE9aGJpzqh6wt_9ER7y9VNO8_le5QrEE3jM=&s=1798319757&e=43200&v=&srv=box-1445-o10&i=0.4&sp=0&asn=8075"
+      "videoUrl": "https://prx-1331-ant-q.vmpx.online/hls2/03/03182/q22fk8a79p68_n/master.m3u8?t=w2caCqmQqsKtIpG26mEbpm0QHkQi4kDMxPESh3MYzAk=&s=1798342917&e=43200&v=&srv=box-1445-o10&i=0.4&sp=0&asn=8075"
     },
     "stream": {
-      "ok": false,
-      "error": "fetch failed"
+      "ok": true,
+      "status": 200,
+      "contentType": "application/vnd.apple.mpegurl, application/vnd.apple.mpegurl; charset=utf-8",
+      "cors": "*"
     },
     "player": {
       "ok": true,
@@ -75,5 +77,5 @@
   },
   "errors": [],
   "apiSelfTest": true,
-  "ok": false
+  "ok": true
 }
