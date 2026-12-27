@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-27T12:26:41.193Z",
+  "generatedAt": "2026-12-27T21:45:15.204Z",
   "upstream": "https://tooniboy.xyz",
   "node": "v22.24.0",
   "checks": {
@@ -17,7 +17,7 @@
     },
     "episode": {
       "ok": true,
-      "slug": "love-unseen-beneath-the-clear-night-sky-1x5",
+      "slug": "naruto-shipp%C5%ABden-19x408",
       "status": 200,
       "error": null,
       "servers": 17,
@@ -33,7 +33,7 @@
     "embed": {
       "ok": true,
       "status": 200,
-      "videoUrl": "https://prx-1476-ant.vmptp.online/hls2/03/03183/ox6drg0hn9he_n/master.m3u8?t=Ra6JocIGVZSpsHCHy959b4tqDsSwB1xtD-Q5PE843ys=&s=1798374430&e=43200&v=&srv=box-1663-w&i=0.4&sp=0&asn=8075"
+      "videoUrl": "https://prx-1476-ant.vmptp.online/hls2/04/03184/7lybvkfdwgw7_n/master.m3u8?t=HgxeRU9-AggAUDxzThKDZtpMZ6LYCYflJ2VEjKJNqqc=&s=1798407943&e=43200&v=&srv=box-1441-q10&i=0.4&sp=0&asn=8075"
     },
     "stream": {
       "ok": true,
@@ -48,9 +48,9 @@
     },
     "series": {
       "ok": true,
-      "slug": "love-unseen-beneath-the-clear-night-sky",
+      "slug": "naruto-shippuden-hindi-dub",
       "status": 200,
-      "episodes": 5
+      "episodes": 32
     },
     "search": {
       "ok": true,
