@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-27T21:45:15.204Z",
+  "generatedAt": "2026-12-28T04:04:02.064Z",
   "upstream": "https://tooniboy.xyz",
   "node": "v22.24.0",
   "checks": {
@@ -21,11 +21,11 @@
       "status": 200,
       "error": null,
       "servers": 17,
-      "resolved": 6,
+      "resolved": 7,
       "stats": {
         "totalServers": 17,
-        "resolved": 6,
-        "playable": 13,
+        "resolved": 7,
+        "playable": 14,
         "blocked": 1,
         "dead": 0
       }
@@ -33,7 +33,7 @@
     "embed": {
       "ok": true,
       "status": 200,
-      "videoUrl": "https://prx-1476-ant.vmptp.online/hls2/04/03184/7lybvkfdwgw7_n/master.m3u8?t=HgxeRU9-AggAUDxzThKDZtpMZ6LYCYflJ2VEjKJNqqc=&s=1798407943&e=43200&v=&srv=box-1441-q10&i=0.4&sp=0&asn=8075"
+      "videoUrl": "https://prx-1560-ant-t.vmpx.online/hls2/04/03184/7lybvkfdwgw7_n/master.m3u8?t=O02ydNmT1usr3NSGGPLk_WghW8eoB87E0zqLgJOWuBM=&s=1798430647&e=43200&v=&srv=box-1441-q10&i=0.4&sp=0&asn=8075"
     },
     "stream": {
       "ok": true,
