@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-29T14:19:50.225Z",
+  "generatedAt": "2026-12-29T22:58:07.277Z",
   "upstream": "https://tooniboy.xyz",
   "node": "v22.24.0",
   "checks": {
@@ -17,15 +17,15 @@
     },
     "episode": {
       "ok": true,
-      "slug": "naruto-shipp%C5%ABden-19x410",
+      "slug": "naruto-shipp%C5%ABden-19x412",
       "status": 200,
       "error": null,
-      "servers": 17,
+      "servers": 19,
       "resolved": 7,
       "stats": {
-        "totalServers": 17,
+        "totalServers": 19,
         "resolved": 7,
-        "playable": 14,
+        "playable": 15,
         "blocked": 1,
         "dead": 0
       }
@@ -33,7 +33,7 @@
     "embed": {
       "ok": true,
       "status": 200,
-      "videoUrl": "https://prx-1564-ant-q.vmptp.online/hls2/04/03185/ewmeupy2nhni_n/master.m3u8?t=oRpW4HEspxV48AR5SSJ6vkBP1yEq4MUllcIrfJwQVEw=&s=1798554000&e=43200&v=&srv=box-1396-t10&i=0.4&sp=0&asn=8075"
+      "videoUrl": "https://prx-1317-ant.vmptp.online/hls2/04/03187/wh2jp82qcnxo_n/master.m3u8?t=ZwLNTeUuRA61xsNshYxyw_sIaGHrN47vz3ubB0fgXpA=&s=1798585103&e=43200&v=&srv=box-1396-t10&i=0.4&sp=0&asn=8075"
     },
     "stream": {
       "ok": true,
