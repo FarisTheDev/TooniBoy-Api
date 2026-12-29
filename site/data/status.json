@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-29T01:24:34.462Z",
+  "generatedAt": "2026-12-29T14:19:50.225Z",
   "upstream": "https://tooniboy.xyz",
   "node": "v22.24.0",
   "checks": {
@@ -33,7 +33,7 @@
     "embed": {
       "ok": true,
       "status": 200,
-      "videoUrl": "https://prx-1564-ant-q.vmptp.online/hls2/04/03185/ewmeupy2nhni_n/master.m3u8?t=bgl6vto4xdNcCg4HiODVJ-bTgeFwAHuTEa95C1LE_O0=&s=1798507484&e=43200&v=&srv=box-1396-t10&i=0.4&sp=0&asn=8075"
+      "videoUrl": "https://prx-1564-ant-q.vmptp.online/hls2/04/03185/ewmeupy2nhni_n/master.m3u8?t=oRpW4HEspxV48AR5SSJ6vkBP1yEq4MUllcIrfJwQVEw=&s=1798554000&e=43200&v=&srv=box-1396-t10&i=0.4&sp=0&asn=8075"
     },
     "stream": {
       "ok": true,
@@ -59,23 +59,16 @@
       "results": 9
     },
     "animesalt": {
-      "ok": true,
-      "status": 200,
-      "error": null,
-      "title": "Operation Strix",
-      "servers": 9,
-      "resolved": 1,
-      "languages": [
-        "Default",
-        "Hindi",
-        "Tamil",
-        "Telugu",
-        "English",
-        "Japanese"
-      ]
+      "ok": false,
+      "status": 500,
+      "error": "HTTP 301 fetching https://animesalt.cx/episode/spy-x-family-1x1/",
+      "title": null,
+      "servers": 0,
+      "resolved": 0,
+      "languages": []
     }
   },
   "errors": [],
   "apiSelfTest": true,
-  "ok": true
+  "ok": false
 }
