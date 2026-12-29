@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-28T15:15:26.215Z",
+  "generatedAt": "2026-12-29T01:24:34.462Z",
   "upstream": "https://tooniboy.xyz",
   "node": "v22.24.0",
   "checks": {
@@ -17,15 +17,15 @@
     },
     "episode": {
       "ok": true,
-      "slug": "psyren-1x7",
+      "slug": "naruto-shipp%C5%ABden-19x410",
       "status": 200,
       "error": null,
       "servers": 17,
-      "resolved": 6,
+      "resolved": 7,
       "stats": {
         "totalServers": 17,
-        "resolved": 6,
-        "playable": 13,
+        "resolved": 7,
+        "playable": 14,
         "blocked": 1,
         "dead": 0
       }
@@ -33,7 +33,7 @@
     "embed": {
       "ok": true,
       "status": 200,
-      "videoUrl": "https://prx-1350-ant-d.vmpx.online/hls2/03/03185/te0tudt0y04d_n/master.m3u8?t=LCCy2BvL-iNL4HQWLwDzVJyJuRc8WrkHZkd9c7BA7RM=&s=1798470954&e=43200&v=&srv=box-1441-q10&i=0.4&sp=0&asn=8075"
+      "videoUrl": "https://prx-1564-ant-q.vmptp.online/hls2/04/03185/ewmeupy2nhni_n/master.m3u8?t=bgl6vto4xdNcCg4HiODVJ-bTgeFwAHuTEa95C1LE_O0=&s=1798507484&e=43200&v=&srv=box-1396-t10&i=0.4&sp=0&asn=8075"
     },
     "stream": {
       "ok": true,
@@ -48,9 +48,9 @@
     },
     "series": {
       "ok": true,
-      "slug": "psyren",
+      "slug": "naruto-shippuden-hindi-dub",
       "status": 200,
-      "episodes": 7
+      "episodes": 32
     },
     "search": {
       "ok": true,
