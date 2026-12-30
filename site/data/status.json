@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-30T04:23:32.953Z",
+  "generatedAt": "2026-12-30T13:28:35.896Z",
   "upstream": "https://tooniboy.xyz",
   "node": "v22.24.0",
   "checks": {
@@ -17,15 +17,15 @@
     },
     "episode": {
       "ok": true,
-      "slug": "naruto-shipp%C5%ABden-19x412",
+      "slug": "the-detective-is-already-dead-2x10",
       "status": 200,
       "error": null,
-      "servers": 19,
-      "resolved": 7,
+      "servers": 11,
+      "resolved": 4,
       "stats": {
-        "totalServers": 19,
-        "resolved": 7,
-        "playable": 15,
+        "totalServers": 11,
+        "resolved": 4,
+        "playable": 8,
         "blocked": 1,
         "dead": 0
       }
@@ -33,7 +33,7 @@
     "embed": {
       "ok": true,
       "status": 200,
-      "videoUrl": "https://prx-1317-ant.vmptp.online/hls2/04/03187/wh2jp82qcnxo_n/master.m3u8?t=xcHRa_cpthOMlp29UsybBYmusHhjv5Hl0YKHHD4LxiM=&s=1798604621&e=43200&v=&srv=box-1396-t10&i=0.4&sp=0&asn=16509"
+      "videoUrl": "https://prx-1560-ant-t.vmpx.online/hls2/02/03188/2esfvqwih3nc_n/master.m3u8?t=UC1LDeV9zqZhcajawFahBAY2rJwsATMMyTj9PjhaBLo=&s=1798637320&e=43200&v=&srv=box-1659-u&i=0.4&sp=0&asn=8075"
     },
     "stream": {
       "ok": true,
@@ -48,9 +48,9 @@
     },
     "series": {
       "ok": true,
-      "slug": "naruto-shippuden-hindi-dub",
+      "slug": "the-detective-is-already-dead",
       "status": 200,
-      "episodes": 32
+      "episodes": 12
     },
     "search": {
       "ok": true,
