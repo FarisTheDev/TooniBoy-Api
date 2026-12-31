@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-30T23:55:13.796Z",
+  "generatedAt": "2026-12-31T04:33:53.395Z",
   "upstream": "https://tooniboy.xyz",
   "node": "v22.24.0",
   "checks": {
@@ -33,7 +33,7 @@
     "embed": {
       "ok": true,
       "status": 200,
-      "videoUrl": "https://prx-fr-t-2.vmptp.online/hls2/04/03188/78rk9idgud2a_n/master.m3u8?t=j3Y2jMHSsoRLPtGRxiRh9mo6Q54-1PWw3F5LTlHtHHM=&s=1798674921&e=43200&v=&srv=box-1441-q10&sub=1169&i=0.4&sp=0&asn=8075"
+      "videoUrl": "https://prx-fr-t-2.vmptp.online/hls2/04/03188/78rk9idgud2a_n/master.m3u8?t=hk3BpEseDf9bZoXCV2hiLT_3JZb62yf4ftyTSrxwR0g=&s=1798691644&e=43200&v=&srv=box-1441-q10&i=0.4&sp=0&asn=8075"
     },
     "stream": {
       "ok": false,
