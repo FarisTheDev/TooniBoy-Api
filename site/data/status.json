@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2027-01-01T14:17:01.104Z",
+  "generatedAt": "2027-01-01T23:04:04.358Z",
   "upstream": "https://tooniboy.xyz",
   "node": "v22.24.0",
   "checks": {
@@ -17,15 +17,15 @@
     },
     "episode": {
       "ok": true,
-      "slug": "devils'-crest-1x10",
+      "slug": "firefly-wedding-1x10",
       "status": 200,
       "error": null,
-      "servers": 9,
-      "resolved": 2,
+      "servers": 17,
+      "resolved": 7,
       "stats": {
-        "totalServers": 9,
-        "resolved": 2,
-        "playable": 7,
+        "totalServers": 17,
+        "resolved": 7,
+        "playable": 14,
         "blocked": 1,
         "dead": 0
       }
@@ -33,12 +33,12 @@
     "embed": {
       "ok": true,
       "status": 200,
-      "videoUrl": "https://ravok.buzz/cdn/hls/97a8b614bf357de5405406d5cbcdba9e/master.m3u8?md5=WUq6smDaj3S5IqfK_oGMiA&expires=1798820227"
+      "videoUrl": "https://prx-1564-ant-q.vmptp.online/hls2/04/03190/0f1t4p5j4w2i_n/master.m3u8?t=vlNoIpBou-dzuc4v34iGQYSNj11cpLrwfehOoC6Hr14=&s=1798844652&e=43200&v=&srv=box-1548-d&i=0.4&sp=0&asn=8075"
     },
     "stream": {
       "ok": true,
       "status": 200,
-      "contentType": "application/x-mpegURL, application/vnd.apple.mpegurl; charset=utf-8",
+      "contentType": "application/vnd.apple.mpegurl, application/vnd.apple.mpegurl; charset=utf-8",
       "cors": "*"
     },
     "player": {
@@ -48,7 +48,7 @@
     },
     "series": {
       "ok": true,
-      "slug": "devils'-crest",
+      "slug": "firefly-wedding",
       "status": 200,
       "episodes": 10
     },
